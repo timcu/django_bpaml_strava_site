@@ -1,7 +1,9 @@
 import datetime
+from importlib import import_module
 from unittest import mock
 
 from allauth.socialaccount.models import SocialAccount
+from django.apps import apps
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError, transaction
 from django.test import SimpleTestCase, TestCase
@@ -185,3 +187,25 @@ class EventViewTests(TestCase):
         self.get("save-parkruns", self.event27, 11)
         self.assertEqual(list(Activity.objects.filter(location="New Farm").values_list("date", flat=True)),
                          [datetime.date(2027, 1, 16)])
+
+
+class Event2026MigrationTests(TestCase):
+    migration = import_module("django_bpaml_strava.migrations.0009_create_event_2026")
+
+    def test_enters_listed_athletes_with_existing_goals(self):
+        goal = datetime.timedelta(minutes=24)
+        for username, last_name, provider, goal_duration in (
+                ("goal", "A", "strava", goal), ("no goal", "B", "strava", None),
+                ("unused", "DON'T USE", "strava", goal), ("other", "C", "google", goal)):
+            user = User.objects.create(username=username, last_name=last_name, goal_duration=goal_duration)
+            SocialAccount.objects.create(user=user, provider=provider, uid=username)
+        self.migration.create_event(apps, None)
+        event = Event.objects.get()
+        event.full_clean()
+        self.assertEqual((event.first_date, event.last_date), (datetime.date(2026, 1, 1), datetime.date(2026, 3, 31)))
+        self.assertEqual(dict(UserEvent.objects.values_list("athlete__username", "goal_duration")),
+                         {"goal": goal, "no goal": None})
+
+    def test_new_installation_has_no_event(self):
+        self.migration.create_event(apps, None)
+        self.assertFalse(Event.objects.exists())
