@@ -3,33 +3,28 @@ import json
 import logging
 import pprint
 import re
-import statistics
-from math import isnan
 from zoneinfo import ZoneInfoNotFoundError
-from itertools import combinations
 
 import requests
 import zoneinfo
 from allauth.socialaccount.models import SocialAccount
 from bs4 import BeautifulSoup
-from django.shortcuts import render, redirect
-from django.db.models import Prefetch, Count, Q
+from django.shortcuts import get_object_or_404, render, redirect
+from django.db.models import Prefetch, Count, F, Q
 from django.db.models.functions import Lower
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
-from django.http import HttpResponseRedirect, Http404
-from django.urls import reverse
+from django.http import Http404
 import folium
 import polyline
 import plotly.graph_objects as go
 from requests import HTTPError
-from scipy import stats
 
-from django_bpaml_strava.models import Activity
+from django_bpaml_strava.models import Activity, Event, UserEvent
+from django_bpaml_strava.scoring import min_sec, pace_std_dev, score_for_athlete
 from django_bpaml_strava.strava_token import fetch_strava_token
 
 logger = logging.getLogger(__name__)
-BASE_TZ = zoneinfo.ZoneInfo("Australia/Brisbane")
 # Headers required by parkrun to validate source
 HEADERS_PARKRUN = {
     'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
@@ -41,21 +36,34 @@ HEADERS_PARKRUN = {
 }
 
 
-def list_active_strava_accounts():
+def list_active_strava_accounts(event: Event):
+    """Athletes entered in event with their activities in the event and their goal_duration for the event"""
     return SocialAccount.objects.filter(
-        provider='strava'
+        provider='strava',
+        user__userevent__event=event,
     ).exclude(
         user__last_name="DON'T USE"
-    ).select_related('user').prefetch_related('user__activity_set').annotate(
-        volunteered=Count('user__activity', filter=Q(user__activity__volunteer_event__isnull=False))
+    ).select_related('user').prefetch_related(
+        Prefetch("user__activity_set", queryset=Activity.objects.filter(event.activity_filter()).order_by("date"))
+    ).annotate(
+        goal_duration=F("user__userevent__goal_duration"),
+        volunteered=Count('user__activity', filter=(Q(user__activity__volunteer_event__isnull=False)
+                                                    & event.activity_filter("user__activity__"))),
     ).order_by(
         Lower('user__last_name'), Lower('user__first_name')
     )
 
 
-def index_page(request):
+def events_page(request):
+    """List all events, latest first"""
+    context = {'events': Event.objects.order_by(F("earliest_time").desc(nulls_last=True), "title")}
+    return render(request, 'django_bpaml_strava/events.html', context)
+
+
+def index_page(request, event_id):
     """Find all athletes """
-    list_social_accounts = list_active_strava_accounts()
+    event = get_object_or_404(Event, pk=event_id)
+    list_social_accounts = list_active_strava_accounts(event)
     for sa in list_social_accounts:
         if sa.user == request.user or request.user.is_staff:
             sa.is_authenticated = request.user.is_authenticated
@@ -80,116 +88,66 @@ def index_page(request):
                 if fastest is None or a.strava_duration < fastest:
                    fastest = a.strava_duration
         sa.fastest = fastest
-    context = {'athletes': list_social_accounts}
+    context = {'event': event, 'athletes': list_social_accounts}
     return render(request, 'django_bpaml_strava/athletes.html', context)
 
 
 @login_required
-def calculate_deviations(request):
+def calculate_deviations(request, event_id):
     """Fetch full activity for every strava activity for all active strava id so that splits and standard deviations can be calculated"""
-    list_social_accounts = list_active_strava_accounts()
+    event = get_object_or_404(Event, pk=event_id)
+    list_social_accounts = list_active_strava_accounts(event)
     for social_account in list_social_accounts:
         for activity in social_account.user.activity_set.all():
             if activity.strava_duration and activity.activity_id and activity.strava_json is None:
                 save_activity_from_id(social_account.uid, activity.activity_id)
-    return redirect("athletes-scores")
+    return redirect("athletes-scores", event_id=event_id)
 
 
-def athletes_scores(request):
+def athletes_scores(request, event_id):
     """Find all athletes scores and render sorted by place"""
-    list_social_accounts = list_active_strava_accounts()
+    event = get_object_or_404(Event, pk=event_id)
+    factors = event.score_factors
+    list_social_accounts = list_active_strava_accounts(event)
     for sa in list_social_accounts:
-        sa.score = score_for_athlete(sa)
+        sa.score = score_for_athlete(sa.user.activity_set.all(), sa.goal_duration, factors)
     list_social_accounts = sorted(list_social_accounts, key=lambda a: a.score.get('total', -1000), reverse=True)
     for i, sa in enumerate(list_social_accounts):
         sa.score['place'] = i + 1
-    context = {'athletes': list_social_accounts}
+    context = {'event': event, 'athletes': list_social_accounts}
     return render(request, 'django_bpaml_strava/athletes_scores.html', context)
 
 
-def athlete_page(request, strava_id):
+def athlete_page(request, event_id, strava_id):
     """Find just the one athlete with the supplied strava id"""
-    a = social_account_with_sorted_activities(strava_id=strava_id)
-    context = {'athlete': a}
+    event = get_object_or_404(Event, pk=event_id)
+    a = social_account_with_sorted_activities(strava_id, event)
+    context = {'event': event, 'athlete': a}
     return render(request, 'django_bpaml_strava/athlete.html', context)
 
 
-def pace_std_dev(activity: Activity):
-    if activity is None:
-        return {"lst_pace": [], "std_deviation": 0, "html_deviation": "", "strava_activity": {}}
-    lst_pace = []
-    lst_pace_5km = []
-    std_deviation = 0
-    html_deviation = ""
-    strava_activity = {}
-    num_negative_split = 0
-    if hasattr(activity, "strava_json") and activity.strava_json is not None:
-        strava_activity = json.loads(activity.strava_json)
-        # for k in ["best_efforts", "laps", "splits_standard", "segment_efforts"]:
-        #     del(strava_activity[k])
-        # logger.info(f"{pprint.pformat(strava_activity)}")
-        splits = strava_activity.get('splits_metric', [])
-        if len(splits) > 0 and splits[-1].get("distance", 0) < 300:
-            del(splits[-1])
-        if len(splits) > 6:
-            # Runner ran more than 5km eg John White running 16km. Choose 5 fastest continuous segments
-            # Find the fastest 4 km which will probably be part of the park run
-            # Then only add before and after if their elapsed_time == moving_time
-            fastest_i = 0
-            fastest_elapsed_time = sum(split["elapsed_time"] for split in splits)
-            for i in range(len(splits) - 4):
-                elapsed_time = sum(split["elapsed_time"] for split in splits[i:i+4])
-                if elapsed_time < fastest_elapsed_time:
-                    fastest_i = i
-                    fastest_elapsed_time = elapsed_time
-            splits_5km = []
-            if splits[fastest_i]["elapsed_time"] - splits[fastest_i]["moving_time"] < 60:
-                # Can take 60 seconds to start moving after gun
-                splits_5km.append(splits[fastest_i])
-            splits_5km += splits[fastest_i + 1:fastest_i + 5]
-            if len(splits_5km) < 5 and fastest_i + 5 < len(splits) and splits[fastest_i + 5]["elapsed_time"] == splits[fastest_i + 5]["moving_time"]:
-                splits_5km.append(splits[fastest_i + 5])
-        elif len(splits) == 6:
-            splits_5km = []
-            if splits[0]["elapsed_time"] - splits[0]["moving_time"] < 60:
-                # Can take 60 seconds to start moving after gun
-                splits_5km.append(splits[0])
-            splits_5km += splits[1:5]
-            if len(splits_5km) < 5 and splits[5]["elapsed_time"] == splits[5]["moving_time"]:
-                splits_5km.append(splits[5])
-        else:
-            splits_5km = splits
-        lst_pace = [1000 / split.get('average_speed', 0) for split in splits if split.get('average_speed', 0) > 0]
-        lst_pace_5km = [1000 / split.get('average_speed', 0) for split in splits_5km if split.get('average_speed', 0) > 0]
-        if len(lst_pace_5km) > 1:
-            pace_prev = lst_pace_5km[0]
-            for pace in lst_pace_5km[1:]:
-                if pace < pace_prev:
-                    num_negative_split += 1
-                pace_prev = pace
-        if len(lst_pace) > 1:
-            std_deviation = statistics.stdev(lst_pace)
-            lst_pace_formatted = [min_sec(p) for p in lst_pace]
-            html_deviation = "<div>" + ", ".join(lst_pace_formatted) + f"<br>std dev {min_sec(std_deviation)}</div>"
-            lst_pace_formatted = [min_sec(p) for p in lst_pace_5km]
-            html_deviation += "<div>" + "*, ".join(lst_pace_formatted) + f"<br>neg split {num_negative_split}</div>"
+def social_account_with_sorted_activities(strava_id: str, event: Event | None = None):
+    """
+    Athlete with activities in date order
 
-
-    return {"lst_pace": lst_pace, "lst_pace_5km": lst_pace_5km, "std_deviation": std_deviation,
-            "html_deviation": html_deviation, "strava_activity": strava_activity,
-            "num_negative_split": num_negative_split}
-
-
-def social_account_with_sorted_activities(strava_id: str):
+    event: limit activities to this event and set goal_duration for it. Omit when saving or deleting
+        so that existing activities are always found
+    """
+    activities = Activity.objects.order_by("date")
+    if event is not None:
+        activities = activities.filter(event.activity_filter())
     social_account = (SocialAccount.objects.filter(uid=strava_id, provider='strava')
                       .select_related("user")
                       .prefetch_related(
                           Prefetch(
                             "user__activity_set",
-                            queryset=Activity.objects.order_by("date")
+                            queryset=activities
                           )
                         )
                       .first())
+    if event is not None:
+        user_event = UserEvent.objects.filter(athlete=social_account.user, event=event).first()
+        social_account.goal_duration = user_event.goal_duration if user_event else None
     for a in social_account.user.activity_set.all():
         if a.volunteer_event is not None:
             location = re.sub(r'[^a-z]', '', a.location.lower())
@@ -201,20 +159,17 @@ def social_account_with_sorted_activities(strava_id: str):
 
 
 @login_required
-def view_activities(request, strava_id):
+def view_activities(request, event_id, strava_id):
+    event = get_object_or_404(Event, pk=event_id)
     # Get the stored, and possibly refreshed, access token for this athlete
-    social_account = social_account_with_sorted_activities(strava_id)
-    context = {'athlete': social_account}
+    social_account = social_account_with_sorted_activities(strava_id, event)
+    context = {'event': event, 'athlete': social_account}
     return render(request, 'django_bpaml_strava/athlete.html', context)
 
 
-def fetch_activities_from_strava(strava_id):
-    """Fetch all the strava activities for a user in first three months of current year without saving them"""
+def fetch_activities_from_strava(strava_id, event: Event):
+    """Fetch all the strava activities for a user during event without saving them"""
     social_token = fetch_strava_token(strava_id)
-
-    year = datetime.datetime.now(BASE_TZ).year
-    after = int(datetime.datetime(year, 1, 1, 0, 0, tzinfo=BASE_TZ).timestamp())
-    before = int(datetime.datetime(year, 4, 1, 0, 0, tzinfo=BASE_TZ).timestamp())
 
     # Define the endpoint and headers
     url = 'https://www.strava.com/api/v3/athlete/activities'
@@ -222,37 +177,43 @@ def fetch_activities_from_strava(strava_id):
 
     # Define parameters for the request
     params = {
-        'before': before,
-        'after': after,
         'page': 1,
         'per_page': 200,
     }
+    if event.earliest_time is not None:
+        params['after'] = int(event.earliest_time.timestamp())
+    if event.latest_time is not None:
+        params['before'] = int(event.latest_time.timestamp())
 
-    # Make the GET request with parameters
-    response = requests.get(url, headers=headers, params=params)
-
-    # Check if the request was successful
-    if response.ok:
-        activity_data = response.json()
-        logger.info(f"Athlete activities for authorized user: {len(activity_data)}")
-        return activity_data
-    else:
-        logger.warning(f"Error requesting activities from strava {response.status_code}: {response.text}")
-        return None
+    # Long events can have more than one page of activities
+    activity_data = []
+    while True:
+        response = requests.get(url, headers=headers, params=params)
+        if not response.ok:
+            logger.warning(f"Error requesting activities from strava {response.status_code}: {response.text}")
+            return None
+        page = response.json()
+        activity_data += page
+        if len(page) < params['per_page']:
+            break
+        params['page'] += 1
+    logger.info(f"Athlete activities for authorized user: {len(activity_data)}")
+    return activity_data
 
 
 @login_required
-def fetch_and_view_activities(request, strava_id):
+def fetch_and_view_activities(request, event_id, strava_id):
     """Fetch activities from strava, no filtering, and display asking user which ones should be saved
 
     Triggered by URL 'bpaml-strava/show-unsaved-activities-available-on-strava'
     """
-    list_strava_activities = fetch_activities_from_strava(strava_id)
+    event = get_object_or_404(Event, pk=event_id)
+    list_strava_activities = fetch_activities_from_strava(strava_id, event)
     if list_strava_activities is None:
-        return index_page(request)
-    social_account = social_account_with_sorted_activities(strava_id)
+        return index_page(request, event_id)
+    social_account = social_account_with_sorted_activities(strava_id, event)
     # omit the ones already saved
-    set_activity_id = set(a.activity_id for a in social_account.user.activity_set.all())
+    set_activity_id = set(Activity.objects.filter(athlete=social_account.user).values_list('activity_id', flat=True))
     list_new_strava_activities = [d for d in list_strava_activities if d['id'] not in set_activity_id]
     for a in list_new_strava_activities:
         if 'start_date_local' in a:
@@ -260,7 +221,7 @@ def fetch_and_view_activities(request, strava_id):
                 tzinfo=None)
             logger.debug(f"{a['start_date_local']=} on {a['start_time_local']=}")
     # display the results
-    context = {'athlete': social_account, 'list_strava_activities': list_new_strava_activities}
+    context = {'event': event, 'athlete': social_account, 'list_strava_activities': list_new_strava_activities}
     return render(request, 'django_bpaml_strava/athlete.html', context)
 
 
@@ -348,14 +309,14 @@ def save_activity_from_id(strava_id, activity_id):
 
 
 @login_required
-def save_activity(request, strava_id, activity_id):
+def save_activity(request, event_id, strava_id, activity_id):
     save_activity_from_id(strava_id, activity_id)
     # requery db to include new activity
-    return redirect("view-activities", strava_id=strava_id)
+    return redirect("view-activities", event_id=event_id, strava_id=strava_id)
 
 
 @login_required
-def delete_activity(request, strava_id, activity_id):
+def delete_activity(request, event_id, strava_id, activity_id):
     social_account = social_account_with_sorted_activities(strava_id)
     for a in social_account.user.activity_set.all():
         if a.activity_id == activity_id:
@@ -365,7 +326,7 @@ def delete_activity(request, strava_id, activity_id):
         logger.info(f"activity {a.activity_id} != {activity_id}")
     else:
         logger.error("Activity not found")
-    return redirect('view-activities', strava_id=strava_id)
+    return redirect('view-activities', event_id=event_id, strava_id=strava_id)
 
 
 def save_activities(strava_id, list_strava_activities):
@@ -385,34 +346,36 @@ def save_activities(strava_id, list_strava_activities):
 
 
 @login_required
-def fetch_and_save_activities(request, strava_id):
+def fetch_and_save_activities(request, event_id, strava_id):
     """Fetch activities from strava, filter out non-parkrun events and save the rest if nothing else
     already saved for that date"""
-    lst_strava_activities = fetch_activities_from_strava(strava_id)
+    event = get_object_or_404(Event, pk=event_id)
+    lst_strava_activities = fetch_activities_from_strava(strava_id, event)
     if lst_strava_activities is None:
-        return index_page(request)
+        return index_page(request, event_id)
     save_activities(strava_id, lst_strava_activities)
-    return redirect('view-activities', strava_id=strava_id)
+    return redirect('view-activities', event_id=event_id, strava_id=strava_id)
 
 
 @login_required
-def fetch_and_save_activities_all(request):
+def fetch_and_save_activities_all(request, event_id):
     """Fetch activities from strava, filter out non-parkrun events and save the rest if nothing else
     already saved for that date for all users. Requires admin access"""
+    event = get_object_or_404(Event, pk=event_id)
     if request.user.is_superuser:
-        list_social_accounts = list_active_strava_accounts()
+        list_social_accounts = list_active_strava_accounts(event)
         for sa in list_social_accounts:
-            list_strava_activities = fetch_activities_from_strava(sa.uid)
+            list_strava_activities = fetch_activities_from_strava(sa.uid, event)
             if list_strava_activities:
                 save_activities(sa.uid, list_strava_activities)
         messages.info(request, "All users' activities fetched")
     else:
         messages.info(request, "Superuser access required to fetch all users' activities")
-    return redirect('index')
+    return redirect('index', event_id=event_id)
 
 
-def fetch_parkruns(request, social_account):
-    """Fetch all the parkrun results for a user in first three months of current year without saving them"""
+def fetch_parkruns(request, social_account, event: Event):
+    """Fetch all the parkrun results for a user during event without saving them"""
     parkrun_id = social_account.user.parkrun_id
     if parkrun_id is None:
         messages.error(request, f"Parkrun id not found for user {social_account.user.get_full_name()}")
@@ -447,10 +410,6 @@ def fetch_parkruns(request, social_account):
         messages.error(request, "An unexpected error occurred. Please try again.")
         raise
 
-    year = datetime.datetime.now(BASE_TZ).year
-    after = datetime.date(year, 1, 1)
-    before = datetime.date(year, 4, 1)
-
     tables = soup.find_all("table")
     for table in tables:
         caption_text = table.find("caption").get_text()
@@ -468,7 +427,7 @@ def fetch_parkruns(request, social_account):
     for tr in trs:
         tds = tr.find_all("td")
         parkrun_date = datetime.datetime.strptime(tds[1].get_text(), "%d/%m/%Y").date()
-        if after <= parkrun_date < before and parkrun_date.weekday() == 5:
+        if event.includes_date(parkrun_date) and parkrun_date.weekday() == 5:
             time_parts = tds[4].get_text().split(":")
             part_seconds = 1
             total_seconds = 0
@@ -482,7 +441,7 @@ def fetch_parkruns(request, social_account):
             dct_parkruns_by_date[parkrun_date] = dct_parkrun
             logger.info(f"Save dict {dct_parkrun=}")
         else:
-            logger.debug(f"Reject Location: {tds[0].get_text()}, Date: {parkrun_date}, Time: {tds[4].get_text()} {before<=parkrun_date=} {after>parkrun_date=}")
+            logger.debug(f"Reject Location: {tds[0].get_text()}, Date: {parkrun_date}, Time: {tds[4].get_text()}")
     return dct_parkruns_by_date
 
 
@@ -513,26 +472,28 @@ def create_activity_from_parkrun(social_account: SocialAccount, dct_parkrun):
 
 
 @login_required
-def fetch_and_save_parkruns(request, strava_id):
-    """Fetch all the parkrun results for a user in first three months of current year and save them"""
+def fetch_and_save_parkruns(request, event_id, strava_id):
+    """Fetch all the parkrun results for a user during event and save them"""
+    event = get_object_or_404(Event, pk=event_id)
     social_account = social_account_with_sorted_activities(strava_id)
     try:
-        dct_parkruns_by_date = fetch_parkruns(request, social_account)
+        dct_parkruns_by_date = fetch_parkruns(request, social_account, event)
     except (TypeError, requests.exceptions.Timeout, HTTPError, requests.exceptions.ConnectionError, requests.exceptions.RequestException):
-        return redirect('view-activities', strava_id=strava_id)
+        return redirect('view-activities', event_id=event_id, strava_id=strava_id)
     for dct_parkrun in dct_parkruns_by_date.values():
         create_activity_from_parkrun(social_account, dct_parkrun)
-    return redirect('view-activities', strava_id=strava_id)
+    return redirect('view-activities', event_id=event_id, strava_id=strava_id)
 
 
 @login_required
-def fetch_and_save_parkruns_all(request):
+def fetch_and_save_parkruns_all(request, event_id):
     """Delete activities for all users - requires admin access"""
+    event = get_object_or_404(Event, pk=event_id)
     if request.user.is_superuser:
-        list_social_accounts = list_active_strava_accounts()
+        list_social_accounts = list_active_strava_accounts(event)
         for sa in list_social_accounts:
             try:
-                dct_parkruns_by_date = fetch_parkruns(request, sa)
+                dct_parkruns_by_date = fetch_parkruns(request, sa, event)
                 for dct_parkrun in dct_parkruns_by_date.values():
                     create_activity_from_parkrun(sa, dct_parkrun)
             except (TypeError, requests.exceptions.Timeout, HTTPError, requests.exceptions.ConnectionError,
@@ -541,67 +502,73 @@ def fetch_and_save_parkruns_all(request):
         messages.info(request, "All users' parkruns fetched and saved")
     else:
         messages.info(request, "Superuser access required to fetch all users' parkruns")
-    return redirect('index')
+    return redirect('index', event_id=event_id)
 
 
 @login_required
-def delete_activities(request, strava_id):
+def delete_activities(request, event_id, strava_id):
+    event = get_object_or_404(Event, pk=event_id)
     social_account = social_account_with_sorted_activities(strava_id)
-    social_account.user.activity_set.all().delete()
-    return redirect('view-activities', strava_id=strava_id)
+    Activity.objects.filter(event.activity_filter(), athlete=social_account.user).delete()
+    return redirect('view-activities', event_id=event_id, strava_id=strava_id)
 
 
 @login_required
-def delete_activities_all(request):
-    """Delete activities for all users - requires admin access"""
+def delete_activities_all(request, event_id):
+    """Delete activities in event for all users - requires admin access"""
+    event = get_object_or_404(Event, pk=event_id)
     if request.user.is_superuser:
-        list_social_accounts = SocialAccount.objects.filter(
-            provider='strava'
-        ).select_related('user').prefetch_related('user__activity_set')
-        for sa in list_social_accounts:
-            sa.user.activity_set.all().delete()
-        messages.info(request, "All users' activities deleted")
+        Activity.objects.filter(event.activity_filter(), athlete__socialaccount__provider='strava').delete()
+        messages.info(request, "All users' activities in this event deleted")
     else:
         messages.info(request, "Superuser access required to delete all users' activities")
-    return redirect('index')
+    return redirect('index', event_id=event_id)
 
 
 @login_required()
-def member(request):
+def member(request, event_id=None):
     """Update member details for currently logged-in user
 
     First name
     Last name
     Parkrun ID
-    Goal Duration
+    Goal Duration - only if event_id supplied. Saving enters the user in the event
     """
+    event = None if event_id is None else get_object_or_404(Event, pk=event_id)
+    user = request.user
     if request.method == "POST":
-        user = request.user
         user.first_name = request.POST.get("first-name", user.first_name)
         user.last_name = request.POST.get("last-name", user.last_name)
         user.parkrun_id = request.POST.get("parkrun-id") or None  # converts empty string to None
+        user.save()
+        if event is None:
+            return redirect("events")
         if request.POST.get("goal-minutes") == "":
-            user.goal_duration = None
+            goal_duration = None
         else:
             seconds = int(request.POST.get("goal-minutes")) * 60
             if request.POST.get("goal-seconds") != "":
                 seconds += int(request.POST.get("goal-seconds"))
-            user.goal_duration = datetime.timedelta(seconds=int(seconds))
-        user.save()
-        return HttpResponseRedirect(reverse("index"))
-    else:
-        if request.user.goal_duration is None:
-            goal_minutes = 25
-            goal_seconds = 0
+            goal_duration = datetime.timedelta(seconds=seconds)
+        UserEvent.objects.update_or_create(athlete=user, event=event, defaults={"goal_duration": goal_duration})
+        return redirect("index", event_id=event_id)
+    context = {"event": event}
+    if event is not None:
+        user_event = UserEvent.objects.filter(athlete=user, event=event).first()
+        if user_event:
+            goal_duration = user_event.goal_duration
         else:
-            goal_minutes = int(request.user.goal_duration.total_seconds() // 60)
-            goal_seconds = int(request.user.goal_duration.total_seconds() % 60)
-        context = {"goal_minutes": goal_minutes, "goal_seconds": goal_seconds}
-        return render(request, "django_bpaml_strava/member.html", context=context)
+            # Suggest the goal saved before there were events
+            goal_duration = user.goal_duration or datetime.timedelta(minutes=25)
+        context["is_entered"] = user_event is not None
+        if goal_duration is not None:
+            context["goal_minutes"] = int(goal_duration.total_seconds() // 60)
+            context["goal_seconds"] = int(goal_duration.total_seconds() % 60)
+    return render(request, "django_bpaml_strava/member.html", context=context)
 
 
 @login_required()
-def volunteer(request, strava_id):
+def volunteer(request, event_id, strava_id):
     """Update member details for currently logged-in user
 
     First name
@@ -609,7 +576,8 @@ def volunteer(request, strava_id):
     Parkrun ID
     Goal Duration
     """
-    social_account = social_account_with_sorted_activities(strava_id)
+    event = get_object_or_404(Event, pk=event_id)
+    social_account = social_account_with_sorted_activities(strava_id, event)
     if request.method == "POST":
         parkrun_id = str(social_account.user.parkrun_id)
         location = request.POST.get("volunteer-location")
@@ -626,7 +594,7 @@ def volunteer(request, strava_id):
             soup = BeautifulSoup(response.content, 'lxml')
         except requests.exceptions.Timeout:
             messages.error(request, "The request timed out. Please try again later.")
-            return redirect('view-activities', strava_id=strava_id)
+            return redirect('view-activities', event_id=event_id, strava_id=strava_id)
 
         except requests.exceptions.HTTPError as e:
             if response.status_code == 404:
@@ -637,17 +605,17 @@ def volunteer(request, strava_id):
                 messages.error(request, f"{response.status_code} The parkrun server is experiencing issues. Please try again later.")
             else:
                 messages.error(request, f"{response.status_code} An error occurred: {e}")
-            return redirect('view-activities', strava_id=strava_id)
+            return redirect('view-activities', event_id=event_id, strava_id=strava_id)
 
         except requests.exceptions.ConnectionError:
             messages.error(request, "Unable to connect to parkrun server. Please check your internet connection.")
-            return redirect('view-activities', strava_id=strava_id)
+            return redirect('view-activities', event_id=event_id, strava_id=strava_id)
 
         except requests.exceptions.RequestException:
             messages.error(request, "An unexpected error occurred. Please try again.")
-            return redirect('view-activities', strava_id=strava_id)
+            return redirect('view-activities', event_id=event_id, strava_id=strava_id)
         print(soup)
-        # return redirect('view-activities', strava_id=strava_id)
+        # return redirect('view-activities', event_id=event_id, strava_id=strava_id)
         div_content = soup.find("div", {"id": "content"})
         table = div_content.find("table", {"class": "Volunteers-table"})
         volunteer_links = table.find_all("a", href=True)
@@ -660,7 +628,9 @@ def volunteer(request, strava_id):
             parkrun_date = datetime.datetime.strptime(span_date.get_text(), "%Y-%m-%d").date()
             span_event = div_results_header.find_all("span")[-1]
             volunteer_event = int(span_event.get_text().replace("#", ""))
-            for a in social_account.user.activity_set.all():
+            if not event.includes_date(parkrun_date):
+                messages.warning(request, f"Saved, but {parkrun_date:%d %b %Y} is not in {event.title}")
+            for a in Activity.objects.filter(athlete=social_account.user):
                 if parkrun_date == a.date:
                     a.location = location
                     a.volunteer_event = volunteer_event
@@ -677,9 +647,9 @@ def volunteer(request, strava_id):
                 a.save()
         else:
             messages.warning(request, "You are not listed as a volunteer at that event.")
-        return redirect('view-activities', strava_id=strava_id)
+        return redirect('view-activities', event_id=event_id, strava_id=strava_id)
     else:
-        context = {"athlete": social_account}
+        context = {'event': event, 'athlete': social_account}
         return render(request, "django_bpaml_strava/volunteer.html", context=context)
 
 
@@ -705,243 +675,18 @@ def zi_from_strava_timezone(strava_timezone) -> zoneinfo.ZoneInfo | datetime.tim
             return datetime.timezone.utc
 
 
-def min_sec(duration) -> str:
-    if not duration:
-        return "0:00"
-    if hasattr(duration, "total_seconds"):
-        total_seconds = int(duration.total_seconds())
-    else:
-        total_seconds = int(duration)
-    return f"{total_seconds // 60}:{total_seconds % 60:02d}"
-
-
-SLOWDOWN_FACTOR = 1
-RUN_FACTOR = 20
-VOLUNTEER_FACTOR = 50
-SANDBAGGING_FACTOR = 100
-STRAIGHT_FACTOR = 15
-DEVIANT_FACTOR = 0.2
-STRAVA_FACTOR = 0
-LOCATION_FACTOR = 5
-NEGATIVE_SPLIT_FACTOR = 3
-GOAL_FACTOR = 1
-GOAL_BONUS = 30
-
-
-def score_for_activities(run_activities: list[Activity], volunteer_activities: list[Activity]) -> dict[str, float]:
-    if len(run_activities) == 0:
-        return {"total": 0}
-    user = run_activities[0].athlete
-
-    dates: list[datetime.date] = []  # parkrun dates where athlete ran
-    durations: list[float] = []  # number of minutes
-    run_locations: list[str] = []
-    std_deviations: list[float] = []
-    num_negative_splits: list[int] = []
-    volunteer_dates: list[datetime.date] = []  # parkrun dates where athlete volunteered
-    volunteer_locations: list[str] = []  # locations where athlete volunteered
-
-    for activity in run_activities:
-        # Get the fastest duration between the measurements from strava and parkrun
-        fastest = activity.get_fastest()
-        if fastest is not None:
-            dates.append(activity.date)
-            total_seconds = int(fastest.total_seconds())
-            durations.append(total_seconds / 60)  # Convert to minutes
-            run_locations.append(activity.location)
-        dct_splits = pace_std_dev(activity)
-        std_deviations.append(dct_splits["std_deviation"])
-        num_negative_splits.append(dct_splits["num_negative_split"])
-    for activity in volunteer_activities:
-        if activity.volunteer_event is not None:
-            # Can volunteer and run on same day
-            # evaluate volunteer activities separately so a run on the same day is not accidentally added to score of run_activities
-            volunteer_dates.append(activity.date)
-            volunteer_locations.append(activity.location)
-
-    # Set best_dates to dates etc so that if this is the highest score then values will be ready to be used
-    dct_score: dict[str, list[datetime.date]|list[float]|float|int] = {
-        "best_dates": dates,
-        "best_durations": durations,
-    }
-    # Set volunteer score
-    dct_score.update({
-        "num_volunteer": len(volunteer_dates),
-        "score_num_volunteer": VOLUNTEER_FACTOR if len(volunteer_dates) > 0 else 0
-    })
-    # Set score for number of runs completed
-    dct_score.update({"num_run": len(durations), "score_num_run": len(durations) * RUN_FACTOR})
-    # Fastest time
-    shortfall = max(0.0, int((min(durations)) * 60 + 0.5) -  user.goal_duration.total_seconds())
-    dct_score.update({"shortfall": shortfall, "score_shortfall": -shortfall * GOAL_FACTOR, "score_goal_bonus": GOAL_BONUS if shortfall == 0 else 0})
-
-    # Calculate climb in times with this set
-    y_prev = None
-    slowdown = 0
-    for i, y in enumerate(durations):
-        if y_prev is not None and y_prev < y:
-            slowdown += y - y_prev
-        y_prev = y
-    dct_score.update({"slowdown": slowdown * 60, "score_slowdown": -slowdown * 60 * SLOWDOWN_FACTOR})
-
-    num_location = len(set(volunteer_locations + run_locations))
-    dct_score.update({"num_location": num_location, "score_num_location": num_location * LOCATION_FACTOR})
-
-    days = [(d - dates[0]).days for d in dates]
-    dct_score.update({"best_days": days})
-    slope, intercept, r_value, _, _ = stats.linregress(days, durations)
-    if isnan(r_value):
-        r_value = 0
-        slope = 0
-        intercept = durations[0] if len(durations) > 0 else user.goal_duration.total_seconds() / 60
-    r_squared = r_value ** 2
-    dct_score.update({"sandbagging_slope": slope, "score_sandbagging_slope": slope * SANDBAGGING_FACTOR if slope < 0 else 0})
-    dct_score.update({"best_fit_intercept": intercept})
-    dct_score.update({"r_value": r_value, "score_r_value": r_squared * STRAIGHT_FACTOR})
-
-    # Calculate standard deviation of splits
-    # num_strava = 0
-    num_negative_split = sum(num_negative_splits)
-    sum_deviant = sum(std_deviations)
-    dct_score.update({"num_negative_split": num_negative_split, "score_num_negative_split": num_negative_split * NEGATIVE_SPLIT_FACTOR})
-    # Maximum deviant penalty is bonuses from strava so suppliers of strava data are not penalised for supplying data
-    dct_score.update({"sum_deviant": sum_deviant, "score_deviant": -min(sum_deviant * DEVIANT_FACTOR, num_negative_split * NEGATIVE_SPLIT_FACTOR)})
-    total = 0
-    for k, v in dct_score.items():
-        if k.startswith("score"):
-            total += v
-    dct_score.update({"total": total})
-    return dct_score
-
-
-def score_for_dates(goal_duration: datetime.timedelta, num_volunteer: int, num_location: int, dates: list[datetime.date], durations: list[float], splits: list[list[float]]):
-    # Set best_dates to dates etc so that if this is the highest score then values will be ready to be used
-    dct_score: dict[str, list[datetime.date]|list[float]|float|int] = {
-        "best_dates": dates,
-        "best_durations": durations,
-    }
-    # Set volunteer score
-    dct_score.update({
-        "num_volunteer": num_volunteer,
-        "score_num_volunteer": VOLUNTEER_FACTOR if num_volunteer > 0 else 0
-    })
-    # Set score for number of runs completed
-    dct_score.update({"num_run": len(durations), "score_num_run": len(durations) * RUN_FACTOR})
-    # Fastest time
-    shortfall = max(0.0, int((min(durations)) * 60 + 0.5) -  goal_duration.total_seconds())
-    dct_score.update({"shortfall": shortfall, "score_shortfall": -shortfall * GOAL_FACTOR, "score_goal_bonus": GOAL_BONUS if shortfall == 0 else 0})
-
-    # Calculate climb in times with this set
-    y_prev = None
-    slowdown = 0
-    for i, y in enumerate(durations):
-        if y_prev is not None and y_prev < y:
-            slowdown += y - y_prev
-        y_prev = y
-    dct_score.update({"slowdown": slowdown * 60, "score_slowdown": -slowdown * 60 * SLOWDOWN_FACTOR})
-
-    dct_score.update({"num_location": num_location, "score_num_location": num_location * LOCATION_FACTOR})
-
-    days = [(d - dates[0]).days for d in dates]
-    slope, intercept, r_value, _, _ = stats.linregress(days, durations)
-    if isnan(r_value):
-        r_value = 0
-        slope = 0
-        intercept = durations[0] if len(durations) > 0 else goal_duration.total_seconds() / 60
-    r_squared = r_value ** 2
-    dct_score.update({"sandbagging_slope": slope, "score_sandbagging_slope": slope * SANDBAGGING_FACTOR if slope < 0 else 0})
-    dct_score.update({"best_fit_intercept": intercept})
-    dct_score.update({"r_value": r_value, "score_r_value": r_squared * STRAIGHT_FACTOR})
-
-    # Calculate standard deviation of splits
-    num_strava = 0
-    num_negative_split = 0
-    sum_deviant = 0
-    for lst_pace in splits:
-        if len(lst_pace) > 3:
-            split_prev = None
-            num_strava += 1
-            for s in lst_pace:
-                if split_prev is not None and split_prev > s:
-                    num_negative_split += 1
-                split_prev = s
-            # Calculate standard deviation for splits
-            sum_deviant += statistics.stdev(lst_pace)
-    dct_score.update({"num_strava": num_strava, "score_num_strava": num_strava * STRAVA_FACTOR})
-    dct_score.update({"num_negative_split": num_negative_split, "score_num_negative_split": num_negative_split * NEGATIVE_SPLIT_FACTOR})
-    # Maximum deviant penalty is bonuses from strava so suppliers of strava data are not penalised for supplying data
-    dct_score.update({"sum_deviant": sum_deviant, "score_deviant": -min(sum_deviant * DEVIANT_FACTOR, num_strava * STRAVA_FACTOR + num_negative_split * NEGATIVE_SPLIT_FACTOR)})
-    total = 0
-    for k, v in dct_score.items():
-        if k.startswith("score"):
-            total += v
-    dct_score.update({"total": total})
-    return dct_score
-
-
-def score_for_athlete(social_account) -> dict[str, list[datetime.date|int|float|str] | int | float] :
-    # Prepare data for scoring and charting
-    run_activities: list[Activity] = []
-    volunteer_activities: list[Activity] = []
-    dates: list[datetime.date] = []
-    durations: list[float] = []
-    volunteer_dates: list[datetime.date] = []  # parkrun dates where athlete volunteered
-    volunteer_locations: list[str] = []  # locations where athlete volunteered
-    sa = social_account_with_sorted_activities(social_account.uid)
-    for activity in sa.user.activity_set.all():
-        # Get the fastest duration between the measurements from strava and parkrun
-        fastest = activity.get_fastest()
-        if fastest is not None:
-            run_activities.append(activity)
-            dates.append(activity.date)
-            total_seconds = int(fastest.total_seconds())
-            durations.append(total_seconds / 60)  # Convert to minutes
-        if activity.volunteer_event is not None:
-            # Can volunteer and run on same day
-            volunteer_activities.append(activity)
-            location = re.sub(r'[^a-z]', '', activity.location.lower())
-            activity.volunteer_url = f"https://www.parkrun.com.au/{location}/results/{activity.volunteer_event}/"
-            volunteer_dates.append(activity.date)
-            volunteer_locations.append(activity.location)
-    days = [(d - dates[0]).days for d in dates]
-
-    if len(run_activities) > 8:
-        # Find best 8 results that show no increase in time over period
-
-        # Find the best 8 points
-        n_points = min(8, len(run_activities))
-        highest_indices = None
-        highest_score = {"total": 0}
-
-        # Try all combinations of n_points to see which ones
-        for indices in combinations(range(len(run_activities)), n_points):
-            subset_run_activities = [run_activities[i] for i in indices]
-            dct_score = score_for_activities(subset_run_activities, volunteer_activities)
-            if highest_indices is None or dct_score["total"] > highest_score["total"]:
-                highest_score = dct_score
-                highest_indices = indices
-    else:
-        highest_score = score_for_activities(run_activities=run_activities, volunteer_activities=volunteer_activities)
-        highest_indices = list(range(len(run_activities)))
-    return {
-        "dates": dates,
-        "days": days,
-        "durations": durations,
-        "best_dates": [dates[i] for i in highest_indices],
-        "best_days": [days[i] for i in highest_indices],
-        "best_durations": [durations[i] for i in highest_indices],
-        "volunteer_dates": volunteer_dates,
-        "volunteer_locations": volunteer_locations,
-    } | highest_score
-
-
 @login_required()
-def view_athlete_activity_chart(request, strava_id):
+def view_athlete_activity_chart(request, event_id, strava_id):
+    event = get_object_or_404(Event, pk=event_id)
     # Get activities for the user
-    social_account = social_account_with_sorted_activities(strava_id=strava_id)
+    social_account = social_account_with_sorted_activities(strava_id, event)
 
     # Prepare data for the chart
-    dct_score = score_for_athlete(social_account)
+    dct_score = score_for_athlete(social_account.user.activity_set.all(), social_account.goal_duration,
+                                  event.score_factors)
+    if not dct_score["dates"]:
+        messages.info(request, f"No runs to chart yet in {event.title}")
+        return redirect('view-activities', event_id=event_id, strava_id=strava_id)
     dates = dct_score["dates"]
     days: list[int] = dct_score["days"]
     durations = dct_score["durations"]
@@ -950,7 +695,7 @@ def view_athlete_activity_chart(request, strava_id):
     volunteer_locations = dct_score["volunteer_locations"]
     # If not enough datapoints for a line of best fit then plot on horizontal line through goal time
     slope = dct_score["sandbagging_slope"]
-    intercept = dct_score["best_fit_intercept"]  # social_account.user.goal_duration.total_seconds()/60
+    intercept = dct_score["best_fit_intercept"]  # social_account.goal_duration.total_seconds()/60
     shortfall: int = dct_score["shortfall"]  # number of seconds shortfall
     slowdown: float = dct_score["slowdown"]  # number of seconds slowdown
     r_value = dct_score["r_value"]
@@ -976,22 +721,22 @@ def view_athlete_activity_chart(request, strava_id):
         textfont=dict(size=10),
     ))
 
-    if len(dates) > 0 and social_account.user.goal_duration:
+    if len(dates) > 0 and social_account.goal_duration:
         if len(dates) == 1:
             # Single data point for goal time
             fig.add_trace(go.Scatter(
                 x=[dates[0]],
-                y=[social_account.user.goal_duration.total_seconds() / 60] * 1,
+                y=[social_account.goal_duration.total_seconds() / 60] * 1,
                 mode='lines',
-                name=f'Goal {min_sec(social_account.user.goal_duration)} (shortfall={shortfall}s)',
+                name=f'Goal {min_sec(social_account.goal_duration)} (shortfall={shortfall}s)',
             ))
         else:
             # horizontal line for goal time
             fig.add_trace(go.Scatter(
                 x=[dates[0], dates[-1]],
-                y=[social_account.user.goal_duration.total_seconds() / 60] * 2,
+                y=[social_account.goal_duration.total_seconds() / 60] * 2,
                 mode='lines',
-                name=f'Goal {min_sec(social_account.user.goal_duration)} (shortfall={shortfall}s)',
+                name=f'Goal {min_sec(social_account.goal_duration)} (shortfall={shortfall}s)',
             ))
 
     # Convert dates to numeric values (days since first date)
@@ -1055,6 +800,7 @@ def view_athlete_activity_chart(request, strava_id):
     cdn = {'include_plotlyjs': 'cdn'}
 
     context = {
+        'event': event,
         'athlete': social_account,
         'chart_htmls': [fig.to_html(config={"responsive": True}, full_html=False, default_width='100%', **cdn)]
     }
@@ -1063,9 +809,10 @@ def view_athlete_activity_chart(request, strava_id):
 
 
 @login_required()
-def view_athlete_activity_map(request, strava_id, activity_id):
+def view_athlete_activity_map(request, event_id, strava_id, activity_id):
+    event = get_object_or_404(Event, pk=event_id)
     # Get activities for the user
-    social_account = social_account_with_sorted_activities(strava_id=strava_id)
+    social_account = social_account_with_sorted_activities(strava_id, event)
     for activity in social_account.user.activity_set.all():
         if activity.activity_id == activity_id:
             break
@@ -1096,6 +843,7 @@ def view_athlete_activity_map(request, strava_id, activity_id):
     # Render and send to template
     figure.render()
     context = {
+        'event': event,
         'athlete': social_account,
         'activity': activity,
         'map': figure,
@@ -1104,10 +852,11 @@ def view_athlete_activity_map(request, strava_id, activity_id):
 
 
 @login_required
-def calculate_deviation(request, strava_id):
+def calculate_deviation(request, event_id, strava_id):
     """Fetch full activity for every strava activity for this strava id so that splits and standard deviations can be calculated"""
-    social_account = social_account_with_sorted_activities(strava_id)
+    event = get_object_or_404(Event, pk=event_id)
+    social_account = social_account_with_sorted_activities(strava_id, event)
     for activity in social_account.user.activity_set.all():
         if activity.strava_duration and activity.activity_id and activity.strava_json is None:
             save_activity_from_id(strava_id, activity.activity_id)
-    return redirect("view-activities", strava_id=strava_id)
+    return redirect("view-activities", event_id=event_id, strava_id=strava_id)

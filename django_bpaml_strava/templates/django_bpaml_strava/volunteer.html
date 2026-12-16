@@ -2,7 +2,7 @@
 {% block main %}
 {% if user.is_authenticated %}
 <h2>Strava athlete</h2>
-<form action="{% url 'volunteer' athlete.uid %}" method="post">
+<form action="{% url 'volunteer' event.id athlete.uid %}" method="post">
 {% csrf_token %}
     <table>
         <tr>
@@ -42,11 +42,13 @@
 {% block nav-breadcrumbs %}
 <nav aria-label="Breadcrumbs">
   <div class="breadcrumbs">
-    <a href="{% url 'index' %}">Athletes</a>
+    <a href="{% url 'events' %}">Events</a>
     &gt;
-    <a href="{% url 'athlete' athlete.uid %}">{{ athlete.user.first_name }} {{ athlete.user.last_name }}</a>
+    <a href="{% url 'index' event.id %}">{{ event.title }}</a>
     &gt;
-    <a href="{% url 'volunteer' athlete.uid %}" title="from Parkrun for this athlete">claim volunteer</a>
+    <a href="{% url 'athlete' event.id athlete.uid %}">{{ athlete.user.first_name }} {{ athlete.user.last_name }}</a>
+    &gt;
+    <a href="{% url 'volunteer' event.id athlete.uid %}" title="from Parkrun for this athlete">claim volunteer</a>
   </div>
 </nav>
 {% endblock %}

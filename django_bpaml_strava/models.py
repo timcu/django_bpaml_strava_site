@@ -1,5 +1,13 @@
+import datetime
+import zoneinfo
+
 from django.db import models
 from django.contrib.auth.models import AbstractUser
+
+from django_bpaml_strava.score_factors import ScoreFactors, recommended_score_factors, validate_score_factors
+
+BASE_TZ = zoneinfo.ZoneInfo("Australia/Brisbane")
+
 
 class User(AbstractUser):
     """
@@ -47,3 +55,69 @@ class Activity(models.Model):
             return self.strava_duration
         else:
             return None
+
+
+class Event(models.Model):
+    """
+    Each year is a new event with
+        title (e.g. "Pythonator Challenge 2027"),
+        earliest_time, latest_time for activities,
+        score_factors_json to include all the factors which are used in scoring the event.
+            Code should read them using the score_factors property which fills in defaults for missing factors
+    """
+    title = models.CharField(max_length=200)
+    earliest_time = models.DateTimeField("earliest start date and time in UTC of first activity", null=True)
+    latest_time = models.DateTimeField("latest start date and time in UTC of last activity", null=True)
+    score_factors_json = models.JSONField(default=recommended_score_factors, validators=[validate_score_factors])
+
+    def __str__(self):
+        return self.title
+
+    @property
+    def score_factors(self) -> ScoreFactors:
+        return ScoreFactors.from_dict(self.score_factors_json)
+
+    @property
+    def first_date(self) -> datetime.date | None:
+        """First day of event. None if event has no start"""
+        return self.earliest_time and self.earliest_time.astimezone(BASE_TZ).date()
+
+    @property
+    def last_date(self) -> datetime.date | None:
+        """Last day of event. None if event has no end. An event which ends at midnight does not include the next day"""
+        return self.latest_time and (self.latest_time - datetime.timedelta(microseconds=1)).astimezone(BASE_TZ).date()
+
+    def includes_date(self, date: datetime.date) -> bool:
+        return ((self.first_date is None or self.first_date <= date)
+                and (self.last_date is None or date <= self.last_date))
+
+    def activity_filter(self, prefix: str = "") -> models.Q:
+        """
+        Select activities in this event by date, because parkrun results don't have a start time
+
+        prefix: path to activity when filtering another model e.g. "user__activity__"
+        """
+        q = models.Q()
+        if self.first_date is not None:
+            q &= models.Q(**{f"{prefix}date__gte": self.first_date})
+        if self.last_date is not None:
+            q &= models.Q(**{f"{prefix}date__lte": self.last_date})
+        return q
+
+
+class UserEvent(models.Model):
+    """
+    User specific details for each event, such as goal duration
+    Existence of this record implies User is entered in the event.
+    """
+    athlete = models.ForeignKey(User, on_delete=models.CASCADE)
+    event = models.ForeignKey(Event, on_delete=models.CASCADE)
+    goal_duration = models.DurationField(default=None, null=True, blank=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["athlete", "event"], name="unique_athlete_event"),
+        ]
+
+    def __str__(self):
+        return f"{self.athlete} in {self.event}"

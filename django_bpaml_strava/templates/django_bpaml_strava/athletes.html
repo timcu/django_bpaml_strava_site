@@ -1,6 +1,6 @@
 {% extends 'django_bpaml_strava/base.html' %}
 {% block main %}
-<h1>Athletes in Betty's challenge</h1>
+<h1>Athletes in {{ event.title }}</h1>
 <table>
     <tr>
         <th>Name</th>
@@ -29,12 +29,12 @@
             {% endif %}
             <td>{{athlete.user.activity_set.count}}</td>
             <td>{{ athlete.volunteered }}</td>
-            <td>{{ athlete.user.goal_duration }}</td>
+            <td>{{ athlete.goal_duration }}</td>
             <td>{{ athlete.fastest }}</td>
             {% if user.is_authenticated %}
             <td>
                 {% if athlete.is_authenticated %}
-                <a href="{% url 'view-activities' athlete.uid %}">view activities</a>
+                <a href="{% url 'view-activities' event.id athlete.uid %}">view activities</a>
                 {% endif %}
             </td>
             {% endif %}
@@ -44,16 +44,16 @@
 {% if user.is_superuser %}
 <h3>Admin only</h3>
 <p>
-    <a href="{% url 'save-activities-all' %}" title="Saturday activities only from Strava">fetch all Strava activities</a>
+    <a href="{% url 'save-activities-all' event.id %}" title="Saturday activities only from Strava">fetch all Strava activities</a>
 </p>
 <p>
-    <a href="{% url 'save-parkruns-all' %}" title="from Parkrun">fetch all Parkrun results</a>
+    <a href="{% url 'save-parkruns-all' event.id %}" title="from Parkrun">fetch all Parkrun results</a>
 </p>
 <p>
-    <a href="{% url 'calculate-deviations-all' %}" title="from Strava">fetch all Strava split data to calculate deviations</a>
+    <a href="{% url 'calculate-deviations-all' event.id %}" title="from Strava">fetch all Strava split data to calculate deviations</a>
 </p>
 <p>
-    <a href="{% url 'athletes-scores' %}" title="from Strava and Parkrun">score all the athletes in the competition and display the results</a>
+    <a href="{% url 'athletes-scores' event.id %}" title="from Strava and Parkrun">score all the athletes in the competition and display the results</a>
 </p>
 
 {% endif %}
@@ -61,7 +61,9 @@
 {% block nav-breadcrumbs %}
 <nav aria-label="Breadcrumbs">
   <div class="breadcrumbs">
-    <a href="{% url 'index' %}">Athletes</a>
+    <a href="{% url 'events' %}">Events</a>
+    &gt;
+    <a href="{% url 'index' event.id %}">{{ event.title }}</a>
   </div>
 </nav>
 {% endblock %}

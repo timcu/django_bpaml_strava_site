@@ -1,6 +1,6 @@
 {% extends 'django_bpaml_strava/base.html' %}
 {% block main %}
-<h1>Athletes' Scores in Betty's challenge</h1>
+<h1>Athletes' Scores in {{ event.title }}</h1>
 {% if user.is_superuser %}
 <h3>Results - Admin only</h3>
 <table class="score">
@@ -23,7 +23,7 @@
             <td class="name">{{athlete.user.first_name}} {{athlete.user.last_name}}</td>
             <td>{{athlete.score.num_volunteer}}</td>
             <td>{{athlete.score.num_run}}</td>
-            <td>{{athlete.user.goal_duration}}</td>
+            <td>{{athlete.goal_duration}}</td>
             <td>{{athlete.score.shortfall|floatformat:0}}</td>
             <td>{{athlete.score.slowdown|floatformat:0}}</td>
             <td>{{athlete.score.r_value|floatformat:3}}</td>
@@ -32,8 +32,8 @@
             <td>{{athlete.score.num_negative_split}}</td>
             <td>{{athlete.score.sum_deviant|floatformat:1}}</td>
             <td>
-                <a href="{% url 'view-activities' athlete.uid %}">view activities</a>
-                <a href="{% url 'view-athlete-chart' athlete.uid %}">chart</a>
+                <a href="{% url 'view-activities' event.id athlete.uid %}">view activities</a>
+                <a href="{% url 'view-athlete-chart' event.id athlete.uid %}">chart</a>
             </td>
         </tr>
     {% endfor %}
@@ -80,9 +80,11 @@
 {% block nav-breadcrumbs %}
 <nav aria-label="Breadcrumbs">
   <div class="breadcrumbs">
-    <a href="{% url 'index' %}">Athletes</a>
+    <a href="{% url 'events' %}">Events</a>
     &gt;
-    <a href="{% url 'athletes-scores' %}">Athletes' Scores</a>
+    <a href="{% url 'index' event.id %}">{{ event.title }}</a>
+    &gt;
+    <a href="{% url 'athletes-scores' event.id %}">Athletes' Scores</a>
   </div>
 </nav>
 {% endblock %}

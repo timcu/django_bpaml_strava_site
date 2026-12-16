@@ -7,7 +7,7 @@
 {% endblock %}
 {% block title %}Betty{% endblock %}
 {% block branding %}
-<div id="site-name"><a href="{% url 'index' %}">{{ site_header|default:_("Betty's challenge") }}</a></div>
+<div id="site-name"><a href="{% url 'events' %}">{{ site_header|default:_("Betty's challenge") }}</a></div>
 {% include "admin/color_theme_toggle.html" %}
 {% endblock %}
 {% block content %}
@@ -20,7 +20,7 @@
                 {% if user.is_authenticated %}
                 <tr><td><div class="label">Email</div><div>{{user.email}}</div></td></tr>
                 <tr><td><div class="label">Name</div><div>{{user.first_name}} {{user.last_name}}</div></td></tr>
-                <tr><td><div><a class="btnlink" href="{% url 'member-edit' %}">Update member details</a></div></td></tr>
+                <tr><td><div><a class="btnlink" href="{% if event %}{% url 'event-member-edit' event.id %}{% else %}{% url 'member-edit' %}{% endif %}">{% if event %}Enter event or update details{% else %}Update member details{% endif %}</a></div></td></tr>
                 <tr><td><div><a class="btnlink" href="{% url 'account_logout' %}">Sign out</a></div></td></tr>
                 {% else %}
                 <tr><td><div>Not logged in.</div></td></tr>
