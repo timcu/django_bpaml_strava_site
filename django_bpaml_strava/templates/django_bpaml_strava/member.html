@@ -27,12 +27,20 @@
                 :
                 <input type="text" name="goal-seconds" value="{{ goal_seconds|default_if_none:'' }}" size="4">
             </td>
-            <td>Your goal time in minutes and seconds e.g. 25:52</td>
+            <td>Your goal time in minutes and seconds e.g. 25:52{% if previous_goal %}. Your previous goal was {{ previous_goal }}{% endif %}</td>
         </tr>
         {% endif %}
     </table>
     <input type="submit" value="Save">
 </form>
+{% if is_entered %}
+<h2>Leave event</h2>
+<form action="{% url 'leave-event' event.id %}" method="post">
+    {% csrf_token %}
+    <p>You will no longer be scored or listed in {{ event.title }}. You can enter again by saving your details on this page.</p>
+    <input type="submit" value="Leave event">
+</form>
+{% endif %}
 {% else %}
 <p>Please sign in to update member details</p>
 {% endif %}

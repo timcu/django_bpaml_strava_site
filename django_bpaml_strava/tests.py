@@ -8,6 +8,7 @@ from django.core.exceptions import ValidationError
 from django.db import IntegrityError, transaction
 from django.test import SimpleTestCase, TestCase
 from django.urls import reverse
+from django.utils import timezone
 
 from django_bpaml_strava import views
 from django_bpaml_strava.models import Activity, BASE_TZ, Event, User, UserEvent
@@ -141,7 +142,7 @@ class EventViewTests(TestCase):
     def test_delete_activities_keeps_other_events(self):
         for name, *args in (["delete-activities", 11], ["delete-activities-all"]):
             with self.subTest(name), transaction.atomic():
-                self.get(name, self.event27, *args)
+                self.client.post(reverse(name, args=[self.event27.id, *args]))
                 self.assertEqual(Activity.objects.filter(date__year=2027).count(), 0)
                 self.assertEqual(Activity.objects.filter(date__year=2026).count(), 3)
                 transaction.set_rollback(True)
@@ -209,3 +210,122 @@ class Event2026MigrationTests(TestCase):
     def test_new_installation_has_no_event(self):
         self.migration.create_event(apps, None)
         self.assertFalse(Event.objects.exists())
+
+
+BACKEND = "django.contrib.auth.backends.ModelBackend"
+
+
+class PermissionTests(TestCase):
+    def setUp(self):
+        self.event = Event.objects.create(title="Open")
+        self.owner, self.other = (self.create_athlete(name, uid) for name, uid in (("owner", "11"), ("other", "22")))
+        self.activity = Activity.objects.create(athlete=self.owner, activity_id=5, date=datetime.date(2027, 1, 2),
+                                                parkrun_duration=datetime.timedelta(minutes=25))
+
+    @staticmethod
+    def create_athlete(username, uid, **kwargs):
+        user = User.objects.create(username=username, email=f"{username}@example.com", **kwargs)
+        SocialAccount.objects.create(user=user, provider="strava", uid=uid)
+        return user
+
+    def url(self, name, *args):
+        return reverse(name, args=[self.event.id, *args])
+
+    @mock.patch.object(views, "fetch_strava_token")
+    @mock.patch.object(views.requests, "get")
+    def test_other_athlete_is_forbidden(self, get, token):
+        self.client.force_login(self.other, backend=BACKEND)
+        for name, *args in (["delete-activity", 11, 5], ["delete-activities", 11], ["save-activity", 11, 9],
+                            ["save-activities", 11], ["save-parkruns", 11], ["volunteer", 11],
+                            ["calculate-deviation", 11], ["view-unsaved-activities-available-on-strava", 11]):
+            for method in (self.client.get, self.client.post):
+                with self.subTest(name, method=method.__name__):
+                    self.assertEqual(method(self.url(name, *args)).status_code, 403)
+        self.client.get(self.url("calculate-deviations-all"))
+        self.client.post(self.url("delete-activities-all"))
+        get.assert_not_called()
+        token.assert_not_called()
+        self.assertTrue(Activity.objects.filter(pk=self.activity.pk).exists())
+
+    def test_anonymous_is_sent_to_login(self):
+        self.assertEqual(self.client.post(self.url("delete-activities", 11)).status_code, 302)
+        self.assertTrue(Activity.objects.exists())
+
+    def test_owner_and_administrators_can_delete(self):
+        staff = User.objects.create(username="staff", email="s@example.com", is_staff=True)
+        superuser = User.objects.create(username="super", email="su@example.com", is_superuser=True)
+        for user in (self.owner, staff, superuser):
+            with self.subTest(user.username), transaction.atomic():
+                self.client.force_login(user, backend=BACKEND)
+                self.client.post(self.url("delete-activity", 11, 5))
+                self.assertFalse(Activity.objects.exists())
+                transaction.set_rollback(True)
+
+    def test_visiting_delete_link_does_not_delete(self):
+        self.client.force_login(self.owner, backend=BACKEND)
+        for name, *args in (["delete-activity", 11, 5], ["delete-activities", 11], ["delete-activities-all"]):
+            self.assertEqual(self.client.get(self.url(name, *args)).status_code, 405)
+        self.assertTrue(Activity.objects.exists())
+
+    def test_change_links_hidden_from_others(self):
+        delete_url = self.url("delete-activity", 11, 5)
+        self.client.force_login(self.other, backend=BACKEND)
+        self.assertNotContains(self.client.get(self.url("view-activities", 11)), delete_url)
+        self.client.force_login(self.owner, backend=BACKEND)
+        self.assertContains(self.client.get(self.url("view-activities", 11)), delete_url)
+
+
+class EventEntryTests(TestCase):
+    def setUp(self):
+        now = timezone.now()
+        day = datetime.timedelta(days=1)
+        self.past = Event.objects.create(title="Past", earliest_time=now - 2 * day, latest_time=now - day)
+        self.current = Event.objects.create(title="Current", earliest_time=now - day, latest_time=now + day)
+        self.future = Event.objects.create(title="Future", earliest_time=now + day, latest_time=now + 2 * day)
+        self.user = PermissionTests.create_athlete("a", "11")
+
+    def login(self):
+        self.client.force_login(self.user, backend=BACKEND)
+
+    def entered(self):
+        return set(UserEvent.objects.filter(athlete=self.user, cancel_time=None).values_list("event__title", flat=True))
+
+    def listed(self):
+        return len(self.client.get(reverse("index", args=[self.current.id])).context["athletes"])
+
+    def test_login_enters_current_and_future_events(self):
+        self.login()
+        self.assertEqual(self.entered(), {"Current", "Future"})
+        Event.objects.create(title="New")
+        self.login()
+        self.assertEqual(self.entered(), {"Current", "Future", "New"})
+
+    def test_user_without_strava_is_not_entered(self):
+        SocialAccount.objects.all().delete()
+        self.login()
+        self.assertEqual(self.entered(), set())
+
+    def test_login_keeps_goal(self):
+        goal = datetime.timedelta(minutes=24)
+        UserEvent.objects.create(athlete=self.user, event=self.current, goal_duration=goal)
+        self.login()
+        self.assertEqual(UserEvent.objects.get(event=self.current).goal_duration, goal)
+
+    def test_leave_and_enter_again(self):
+        self.login()
+        self.assertEqual(self.listed(), 1)
+        self.client.get(reverse("leave-event", args=[self.current.id]))
+        self.assertEqual(self.listed(), 1)
+        self.client.post(reverse("leave-event", args=[self.current.id]))
+        self.assertIsNotNone(UserEvent.objects.get(event=self.current).cancel_time)
+        self.assertEqual(self.listed(), 0)
+        self.login()  # does not enter again
+        self.assertEqual(self.entered(), {"Future"})
+        self.client.post(reverse("event-member-edit", args=[self.current.id]), {"goal-minutes": "24", "goal-seconds": ""})
+        self.assertEqual(self.listed(), 1)
+
+    def test_previous_goal_is_suggested(self):
+        UserEvent.objects.create(athlete=self.user, event=self.past, goal_duration=datetime.timedelta(minutes=23))
+        self.login()
+        self.assertContains(self.client.get(reverse("event-member-edit", args=[self.current.id])),
+                            "Your previous goal was 23:00")

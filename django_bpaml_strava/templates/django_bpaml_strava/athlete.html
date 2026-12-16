@@ -61,8 +61,13 @@
                 <span title="Can't plot map because missing Strava with distance 4.7-5.3km starting before 7:10am">no Strava</span>
             {% endif %}
             {% endif %}
+            {% if can_change %}
             |
-            <a href="{% url 'delete-activity' event.id athlete.uid activity.activity_id %}" title="does not delete from strava">delete</a>
+            <form class="inline" action="{% url 'delete-activity' event.id athlete.uid activity.activity_id %}" method="post">
+                {% csrf_token %}
+                <button class="link" title="does not delete from strava">delete</button>
+            </form>
+            {% endif %}
         </td>
         {% if user.is_superuser %}
             <td>{{ activity.html_deviation|safe }}</td>
@@ -70,6 +75,7 @@
     </tr>
     {% endfor %}
 </table>
+{% if can_change %}
 <p>
     <a href="{% url 'save-activities' event.id athlete.uid %}" title="Saturday activities only for this athlete from Strava">fetch Strava activities</a>
 </p>
@@ -85,6 +91,7 @@
       <a href="{% url 'volunteer' event.id athlete.uid %}" title="from Parkrun for this athlete">claim parkrun volunteer</a>
     {% endif %}
 </p>
+{% endif %}
 <p>
     <a href="{% url 'view-athlete-chart' event.id athlete.uid %}">chart</a>
 </p>
@@ -93,9 +100,11 @@
     <a href="{% url 'calculate-deviation' event.id athlete.uid %}" title="fetch splits from strava for all saved activities and calculate standard deviations">calculate deviations</a>
 </p>
 {% endif %}
-<p>
-    <a href="{% url 'delete-activities' event.id athlete.uid %}" title="only deletes activities in this event for this athlete from local database. does not delete from strava">delete saved activities</a> (does not delete from strava)
-</p>
+{% if can_change %}
+<form action="{% url 'delete-activities' event.id athlete.uid %}" method="post">
+    {% csrf_token %}
+    <button class="link" title="only deletes activities in this event for this athlete from local database. does not delete from strava">delete saved activities</button> (does not delete from strava)
+</form>
 {% if list_strava_activities %}
 <h2>Other strava activities</h2>
 <table>
@@ -126,6 +135,7 @@
 </table>
 {% else %}
 <p><a href="{% url 'view-unsaved-activities-available-on-strava' event.id athlete.uid %}" title="including those outside normal distance or start time requirements">view unsaved activities available on strava</a> (for manual saving)</p>
+{% endif %}
 {% endif %}
 {% else %}
 <p>Please sign in to update member details</p>

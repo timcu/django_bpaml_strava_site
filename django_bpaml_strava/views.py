@@ -1,4 +1,5 @@
 import datetime
+import functools
 import json
 import logging
 import pprint
@@ -14,7 +15,10 @@ from django.db.models import Prefetch, Count, F, Q
 from django.db.models.functions import Lower
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
+from django.core.exceptions import PermissionDenied
 from django.http import Http404
+from django.utils import timezone
+from django.views.decorators.http import require_POST
 import folium
 import polyline
 import plotly.graph_objects as go
@@ -36,13 +40,29 @@ HEADERS_PARKRUN = {
 }
 
 
+def can_change_athlete(user, social_account: SocialAccount) -> bool:
+    """Athletes can change their own activities. Administrators can change anyone's"""
+    return user.is_staff or user.is_superuser or user == social_account.user
+
+
+def athlete_or_admin_required(view):
+    """Decorator for views which change activities, or use the Strava token, of the athlete with strava_id"""
+    @login_required
+    @functools.wraps(view)
+    def wrapper(request, event_id, strava_id, *args, **kwargs):
+        social_account = get_object_or_404(SocialAccount.objects.select_related("user"), uid=strava_id, provider="strava")
+        if not can_change_athlete(request.user, social_account):
+            raise PermissionDenied("You can only change your own activities")
+        return view(request, event_id, strava_id, *args, **kwargs)
+    return wrapper
+
+
 def list_active_strava_accounts(event: Event):
     """Athletes entered in event with their activities in the event and their goal_duration for the event"""
     return SocialAccount.objects.filter(
         provider='strava',
         user__userevent__event=event,
-    ).exclude(
-        user__last_name="DON'T USE"
+        user__userevent__cancel_time__isnull=True,
     ).select_related('user').prefetch_related(
         Prefetch("user__activity_set", queryset=Activity.objects.filter(event.activity_filter()).order_by("date"))
     ).annotate(
@@ -96,6 +116,9 @@ def index_page(request, event_id):
 def calculate_deviations(request, event_id):
     """Fetch full activity for every strava activity for all active strava id so that splits and standard deviations can be calculated"""
     event = get_object_or_404(Event, pk=event_id)
+    if not request.user.is_superuser:
+        messages.info(request, "Superuser access required to calculate deviations for all users")
+        return redirect("index", event_id=event_id)
     list_social_accounts = list_active_strava_accounts(event)
     for social_account in list_social_accounts:
         for activity in social_account.user.activity_set.all():
@@ -122,7 +145,7 @@ def athlete_page(request, event_id, strava_id):
     """Find just the one athlete with the supplied strava id"""
     event = get_object_or_404(Event, pk=event_id)
     a = social_account_with_sorted_activities(strava_id, event)
-    context = {'event': event, 'athlete': a}
+    context = {'event': event, 'athlete': a, 'can_change': can_change_athlete(request.user, a)}
     return render(request, 'django_bpaml_strava/athlete.html', context)
 
 
@@ -163,7 +186,8 @@ def view_activities(request, event_id, strava_id):
     event = get_object_or_404(Event, pk=event_id)
     # Get the stored, and possibly refreshed, access token for this athlete
     social_account = social_account_with_sorted_activities(strava_id, event)
-    context = {'event': event, 'athlete': social_account}
+    context = {'event': event, 'athlete': social_account,
+               'can_change': can_change_athlete(request.user, social_account)}
     return render(request, 'django_bpaml_strava/athlete.html', context)
 
 
@@ -201,7 +225,7 @@ def fetch_activities_from_strava(strava_id, event: Event):
     return activity_data
 
 
-@login_required
+@athlete_or_admin_required
 def fetch_and_view_activities(request, event_id, strava_id):
     """Fetch activities from strava, no filtering, and display asking user which ones should be saved
 
@@ -221,7 +245,8 @@ def fetch_and_view_activities(request, event_id, strava_id):
                 tzinfo=None)
             logger.debug(f"{a['start_date_local']=} on {a['start_time_local']=}")
     # display the results
-    context = {'event': event, 'athlete': social_account, 'list_strava_activities': list_new_strava_activities}
+    context = {'event': event, 'athlete': social_account, 'can_change': True,
+               'list_strava_activities': list_new_strava_activities}
     return render(request, 'django_bpaml_strava/athlete.html', context)
 
 
@@ -308,14 +333,15 @@ def save_activity_from_id(strava_id, activity_id):
     return
 
 
-@login_required
+@athlete_or_admin_required
 def save_activity(request, event_id, strava_id, activity_id):
     save_activity_from_id(strava_id, activity_id)
     # requery db to include new activity
     return redirect("view-activities", event_id=event_id, strava_id=strava_id)
 
 
-@login_required
+@athlete_or_admin_required
+@require_POST
 def delete_activity(request, event_id, strava_id, activity_id):
     social_account = social_account_with_sorted_activities(strava_id)
     for a in social_account.user.activity_set.all():
@@ -345,7 +371,7 @@ def save_activities(strava_id, list_strava_activities):
             set_saturday.add(start_date)
 
 
-@login_required
+@athlete_or_admin_required
 def fetch_and_save_activities(request, event_id, strava_id):
     """Fetch activities from strava, filter out non-parkrun events and save the rest if nothing else
     already saved for that date"""
@@ -471,7 +497,7 @@ def create_activity_from_parkrun(social_account: SocialAccount, dct_parkrun):
     return a
 
 
-@login_required
+@athlete_or_admin_required
 def fetch_and_save_parkruns(request, event_id, strava_id):
     """Fetch all the parkrun results for a user during event and save them"""
     event = get_object_or_404(Event, pk=event_id)
@@ -505,7 +531,8 @@ def fetch_and_save_parkruns_all(request, event_id):
     return redirect('index', event_id=event_id)
 
 
-@login_required
+@athlete_or_admin_required
+@require_POST
 def delete_activities(request, event_id, strava_id):
     event = get_object_or_404(Event, pk=event_id)
     social_account = social_account_with_sorted_activities(strava_id)
@@ -514,6 +541,7 @@ def delete_activities(request, event_id, strava_id):
 
 
 @login_required
+@require_POST
 def delete_activities_all(request, event_id):
     """Delete activities in event for all users - requires admin access"""
     event = get_object_or_404(Event, pk=event_id)
@@ -532,7 +560,7 @@ def member(request, event_id=None):
     First name
     Last name
     Parkrun ID
-    Goal Duration - only if event_id supplied. Saving enters the user in the event
+    Goal Duration - only if event_id supplied. Saving enters the user in the event, or enters them again if they had left
     """
     event = None if event_id is None else get_object_or_404(Event, pk=event_id)
     user = request.user
@@ -550,24 +578,43 @@ def member(request, event_id=None):
             if request.POST.get("goal-seconds") != "":
                 seconds += int(request.POST.get("goal-seconds"))
             goal_duration = datetime.timedelta(seconds=seconds)
-        UserEvent.objects.update_or_create(athlete=user, event=event, defaults={"goal_duration": goal_duration})
+        UserEvent.objects.update_or_create(athlete=user, event=event,
+                                           defaults={"goal_duration": goal_duration, "cancel_time": None})
         return redirect("index", event_id=event_id)
     context = {"event": event}
     if event is not None:
         user_event = UserEvent.objects.filter(athlete=user, event=event).first()
+        previous = (UserEvent.objects.filter(athlete=user, goal_duration__isnull=False).exclude(event=event)
+                    .order_by(F("event__earliest_time").desc(nulls_last=True)).first())
+        # User.goal_duration is the goal saved before there were events
+        previous_goal = previous.goal_duration if previous else user.goal_duration
         if user_event:
             goal_duration = user_event.goal_duration
         else:
-            # Suggest the goal saved before there were events
-            goal_duration = user.goal_duration or datetime.timedelta(minutes=25)
-        context["is_entered"] = user_event is not None
+            goal_duration = previous_goal or datetime.timedelta(minutes=25)
+        context["is_entered"] = user_event is not None and user_event.cancel_time is None
+        if goal_duration is None and previous_goal is not None:
+            context["previous_goal"] = min_sec(previous_goal)
         if goal_duration is not None:
             context["goal_minutes"] = int(goal_duration.total_seconds() // 60)
             context["goal_seconds"] = int(goal_duration.total_seconds() % 60)
     return render(request, "django_bpaml_strava/member.html", context=context)
 
 
-@login_required()
+@login_required
+@require_POST
+def leave_event(request, event_id):
+    """Logged-in user leaves the event. Activities and goal are kept in case they enter again"""
+    event = get_object_or_404(Event, pk=event_id)
+    updated = UserEvent.objects.filter(
+        athlete=request.user, event=event, cancel_time__isnull=True
+    ).update(cancel_time=timezone.now())
+    if updated:
+        messages.info(request, f"You have left {event.title}")
+    return redirect("index", event_id=event_id)
+
+
+@athlete_or_admin_required
 def volunteer(request, event_id, strava_id):
     """Update member details for currently logged-in user
 
@@ -851,7 +898,7 @@ def view_athlete_activity_map(request, event_id, strava_id, activity_id):
     return render(request, 'django_bpaml_strava/athlete_map.html', context)
 
 
-@login_required
+@athlete_or_admin_required
 def calculate_deviation(request, event_id, strava_id):
     """Fetch full activity for every strava activity for this strava id so that splits and standard deviations can be calculated"""
     event = get_object_or_404(Event, pk=event_id)

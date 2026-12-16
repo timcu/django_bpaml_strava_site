@@ -6,7 +6,7 @@ from django_bpaml_strava.views import fetch_and_save_activities, fetch_and_save_
 from django_bpaml_strava.views import fetch_and_save_parkruns_all, fetch_and_save_parkruns
 from django_bpaml_strava.views import delete_activities
 from django_bpaml_strava.views import delete_activities_all
-from django_bpaml_strava.views import member
+from django_bpaml_strava.views import leave_event, member
 from django_bpaml_strava.views import volunteer
 from django_bpaml_strava.views import view_athlete_activity_map
 from django_bpaml_strava.views import calculate_deviation, calculate_deviations
@@ -31,6 +31,7 @@ urlpatterns = [
   path('event/<int:event_id>/delete-activities/athlete/<int:strava_id>', delete_activities, name='delete-activities'),
   path('event/<int:event_id>/delete-activities-all', delete_activities_all, name='delete-activities-all'),
   path('event/<int:event_id>/member-edit/', member, name='event-member-edit'),
+  path('event/<int:event_id>/leave', leave_event, name='leave-event'),
   path('event/<int:event_id>/volunteer/<int:strava_id>', volunteer, name='volunteer'),
   path('event/<int:event_id>/calculate-deviation/<int:strava_id>', calculate_deviation, name='calculate-deviation'),
   path('event/<int:event_id>/calculate-deviations-all', calculate_deviations, name='calculate-deviations-all'),

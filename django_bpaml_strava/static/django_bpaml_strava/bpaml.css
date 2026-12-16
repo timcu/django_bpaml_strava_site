@@ -31,3 +31,5 @@ footer {padding-left: 10px;}
 /* right align all the scores in the results table */
 table.score th, table.score td {text-align: right;}
 table.score th.name, table.score td.name {text-align: left;}
+form.inline {display: inline;}
+button.link {padding: 0; background: none; border: none; color: var(--link-fg); cursor: pointer; font: inherit;}

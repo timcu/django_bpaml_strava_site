@@ -55,6 +55,10 @@
 <p>
     <a href="{% url 'athletes-scores' event.id %}" title="from Strava and Parkrun">score all the athletes in the competition and display the results</a>
 </p>
+<form action="{% url 'delete-activities-all' event.id %}" method="post" onsubmit="return confirm('Delete saved activities for all users in this event?')">
+    {% csrf_token %}
+    <button class="link" title="only deletes activities in this event from local database. does not delete from strava">delete all users' saved activities</button>
+</form>
 
 {% endif %}
 {% endblock %}

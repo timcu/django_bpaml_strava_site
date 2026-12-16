@@ -3,6 +3,7 @@ import zoneinfo
 
 from django.db import models
 from django.contrib.auth.models import AbstractUser
+from django.utils import timezone
 
 from django_bpaml_strava.score_factors import ScoreFactors, recommended_score_factors, validate_score_factors
 
@@ -87,6 +88,11 @@ class Event(models.Model):
         """Last day of event. None if event has no end. An event which ends at midnight does not include the next day"""
         return self.latest_time and (self.latest_time - datetime.timedelta(microseconds=1)).astimezone(BASE_TZ).date()
 
+    @staticmethod
+    def open_filter() -> models.Q:
+        """Select current and future events"""
+        return models.Q(latest_time__isnull=True) | models.Q(latest_time__gt=timezone.now())
+
     def includes_date(self, date: datetime.date) -> bool:
         return ((self.first_date is None or self.first_date <= date)
                 and (self.last_date is None or date <= self.last_date))
@@ -108,11 +114,12 @@ class Event(models.Model):
 class UserEvent(models.Model):
     """
     User specific details for each event, such as goal duration
-    Existence of this record implies User is entered in the event.
+    User is entered in the event if this record exists and cancel_time is empty.
     """
     athlete = models.ForeignKey(User, on_delete=models.CASCADE)
     event = models.ForeignKey(Event, on_delete=models.CASCADE)
     goal_duration = models.DurationField(default=None, null=True, blank=True)
+    cancel_time = models.DateTimeField("time in UTC when athlete left the event", default=None, null=True, blank=True)
 
     class Meta:
         constraints = [
