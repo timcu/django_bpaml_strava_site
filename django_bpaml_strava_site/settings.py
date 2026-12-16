@@ -90,6 +90,18 @@ DATABASES = {
     }
 }
 
+# django reads password for postgresql from ~/.pgpass which is text file with mode 600 and contents (excluding #)
+# localhost:5432:*:bpaml_strava:your-password-here
+DATABASES = {
+    "default": {
+        "ENGINE": "django.db.backends.postgresql",
+        "NAME": "bpaml_strava_dev",
+        "USER": "bpaml_strava",
+        "HOST": "localhost",
+        "PORT": "5432",
+    }
+}
+
 
 # Password validation
 # https://docs.djangoproject.com/en/5.2/ref/settings/#auth-password-validators
