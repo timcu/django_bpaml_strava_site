@@ -2,7 +2,7 @@ import datetime
 
 from django.db import migrations
 
-TITLE = "Betty's challenge 2026"
+TITLE = "Pythonator challenge 2026"
 # 1 January to 31 March 2026 inclusive in Brisbane (UTC+10)
 EARLIEST_TIME = datetime.datetime(2025, 12, 31, 14, tzinfo=datetime.timezone.utc)
 LATEST_TIME = datetime.datetime(2026, 3, 31, 14, tzinfo=datetime.timezone.utc)
@@ -24,11 +24,11 @@ SCORE_FACTORS = {
 }
 
 
-def create_event(apps, schema_editor):
-    """Create the 2026 event and enter every athlete who was listed before there were events"""
+def create_challenge(apps, schema_editor):
+    """Create the 2026 challenge and enter every athlete who was listed before there were challenges"""
     User = apps.get_model("django_bpaml_strava", "User")
-    Event = apps.get_model("django_bpaml_strava", "Event")
-    UserEvent = apps.get_model("django_bpaml_strava", "UserEvent")
+    Challenge = apps.get_model("django_bpaml_strava", "Challenge")
+    UserChallenge = apps.get_model("django_bpaml_strava", "UserChallenge")
     athletes = User.objects.filter(
         socialaccount__provider="strava"
     ).exclude(
@@ -37,25 +37,25 @@ def create_event(apps, schema_editor):
     if not athletes.exists():
         # New installation
         return
-    event = Event.objects.create(title=TITLE, earliest_time=EARLIEST_TIME, latest_time=LATEST_TIME,
-                                 score_factors_json=SCORE_FACTORS)
-    UserEvent.objects.bulk_create(
-        UserEvent(athlete=athlete, event=event, goal_duration=athlete.goal_duration) for athlete in athletes
+    challenge = Challenge.objects.create(title=TITLE, earliest_time=EARLIEST_TIME, latest_time=LATEST_TIME,
+                                         score_factors_json=SCORE_FACTORS)
+    UserChallenge.objects.bulk_create(
+        UserChallenge(athlete=athlete, challenge=challenge, goal_duration=athlete.goal_duration) for athlete in athletes
     )
 
 
-def delete_event(apps, schema_editor):
-    Event = apps.get_model("django_bpaml_strava", "Event")
-    Event.objects.filter(title=TITLE, earliest_time=EARLIEST_TIME).delete()
+def delete_challenge(apps, schema_editor):
+    Challenge = apps.get_model("django_bpaml_strava", "Challenge")
+    Challenge.objects.filter(title=TITLE, earliest_time=EARLIEST_TIME).delete()
 
 
 class Migration(migrations.Migration):
 
     dependencies = [
-        ('django_bpaml_strava', '0008_event_userevent'),
+        ('django_bpaml_strava', '0008_challenge_userchallenge'),
         ('socialaccount', '0001_initial'),
     ]
 
     operations = [
-        migrations.RunPython(create_event, delete_event),
+        migrations.RunPython(create_challenge, delete_challenge),
     ]

@@ -6,7 +6,7 @@ from bs4 import BeautifulSoup
 from django.contrib import messages
 import requests
 
-from django_bpaml_strava.models import Event
+from django_bpaml_strava.models import Challenge
 
 
 logger = logging.getLogger(__name__)
@@ -22,8 +22,8 @@ HEADERS_PARKRUN = {
 }
 
 
-def fetch_all_parkruns_for_parkrunner(request, social_account, event: Event):
-    """Fetch all the parkrun results for a user during event without saving them"""
+def fetch_all_parkruns_for_parkrunner(request, social_account, challenge: Challenge):
+    """Fetch all the parkrun results for a user during challenge without saving them"""
     parkrun_id = social_account.user.parkrun_id
     if parkrun_id is None:
         messages.error(request, f"Parkrun id not found for user {social_account.user.get_full_name()}")
@@ -75,7 +75,7 @@ def fetch_all_parkruns_for_parkrunner(request, social_account, event: Event):
     for tr in trs:
         tds = tr.find_all("td")
         parkrun_date = datetime.datetime.strptime(tds[1].get_text(), "%d/%m/%Y").date()
-        if event.includes_date(parkrun_date) and parkrun_date.weekday() == 5:
+        if challenge.includes_date(parkrun_date) and parkrun_date.weekday() == 5:
             time_parts = tds[4].get_text().split(":")
             part_seconds = 1
             total_seconds = 0

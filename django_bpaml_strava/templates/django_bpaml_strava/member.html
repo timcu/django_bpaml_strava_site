@@ -2,8 +2,8 @@
 {% block main %}
 {% if user.is_authenticated %}
 <h2>Authenticated user</h2>
-{% if event and not is_entered %}<p>Saving these details enters you in {{ event.title }}</p>{% endif %}
-<form action="{% if event %}{% url 'event-member-edit' event.id %}{% else %}{% url 'member-edit' %}{% endif %}" method="post">
+{% if challenge and not is_entered %}<p>Saving these details enters you in {{ challenge.title }}</p>{% endif %}
+<form action="{% if challenge %}{% url 'challenge-member-edit' challenge.id %}{% else %}{% url 'member-edit' %}{% endif %}" method="post">
 {% csrf_token %}
     <table>
         <tr>
@@ -19,7 +19,7 @@
             <td>A<input type="text" name="parkrun-id" value="{{ user.parkrun_id|default_if_none:'' }}" size="10"></td>
             <td>Your Parkrun id excluding the initial letter "A" authorising this app to fetch your Parkrun results</td>
         </tr>
-        {% if event %}
+        {% if challenge %}
         <tr>
             <td>Goal time:</td>
             <td>
@@ -34,11 +34,11 @@
     <input type="submit" value="Save">
 </form>
 {% if is_entered %}
-<h2>Leave event</h2>
-<form action="{% url 'leave-event' event.id %}" method="post">
+<h2>Leave challenge</h2>
+<form action="{% url 'leave-challenge' challenge.id %}" method="post">
     {% csrf_token %}
-    <p>You will no longer be scored or listed in {{ event.title }}. You can enter again by saving your details on this page.</p>
-    <input type="submit" value="Leave event">
+    <p>You will no longer be scored or listed in {{ challenge.title }}. You can enter again by saving your details on this page.</p>
+    <input type="submit" value="Leave challenge">
 </form>
 {% endif %}
 {% else %}
@@ -48,10 +48,10 @@
 {% block nav-breadcrumbs %}
 <nav aria-label="Breadcrumbs">
   <div class="breadcrumbs">
-    <a href="{% url 'events' %}">Events</a>
-    {% if event %}
+    <a href="{% url 'challenges' %}">Challenges</a>
+    {% if challenge %}
     &gt;
-    <a href="{% url 'index' event.id %}">{{ event.title }}</a>
+    <a href="{% url 'index' challenge.id %}">{{ challenge.title }}</a>
     {% endif %}
     &gt;
     Update member details

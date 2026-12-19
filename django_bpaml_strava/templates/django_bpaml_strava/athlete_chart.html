@@ -14,13 +14,13 @@
 {% block nav-breadcrumbs %}
 <nav aria-label="Breadcrumbs">
   <div class="breadcrumbs">
-    <a href="{% url 'events' %}">Events</a>
+    <a href="{% url 'challenges' %}">Challenges</a>
     &gt;
-    <a href="{% url 'index' event.id %}">{{ event.title }}</a>
+    <a href="{% url 'index' challenge.id %}">{{ challenge.title }}</a>
     &gt;
-    <a href="{% url 'view-activities' event.id athlete.uid %}">{{ athlete.user.first_name }} {{ athlete.user.last_name }}</a>
+    <a href="{% url 'view-activities' challenge.id athlete.uid %}">{{ athlete.user.first_name }} {{ athlete.user.last_name }}</a>
     &gt;
-    <a href="{% url 'view-athlete-chart' event.id athlete.uid %}">chart</a>
+    <a href="{% url 'view-athlete-chart' challenge.id athlete.uid %}">chart</a>
   </div>
 </nav>
 {% endblock %}

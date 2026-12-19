@@ -1,5 +1,5 @@
 """
-Calculate scores for athletes' activities using the factors for an event
+Calculate scores for athletes' activities using the factors for a challenge
 """
 import datetime
 import json
@@ -185,9 +185,9 @@ def score_for_activities(run_activities: list[Activity], volunteer_activities: l
 def score_for_athlete(activities: Iterable[Activity], goal_duration: datetime.timedelta | None,
                       factors: ScoreFactors) -> dict[str, list[datetime.date|int|float|str] | int | float]:
     """
-    Score one athlete in one event
+    Score one athlete in one challenge
 
-    activities: the athlete's activities in the event, in date order
+    activities: the athlete's activities in the challenge, in date order
     """
     # Prepare data for scoring and charting
     run_activities: list[Activity] = []

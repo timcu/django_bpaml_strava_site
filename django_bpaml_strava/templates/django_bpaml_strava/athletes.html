@@ -1,6 +1,6 @@
 {% extends 'django_bpaml_strava/base.html' %}
 {% block main %}
-<h1>Athletes in {{ event.title }}</h1>
+<h1>Athletes in {{ challenge.title }}</h1>
 <table>
     <tr>
         <th>Name</th>
@@ -34,7 +34,7 @@
             {% if user.is_authenticated %}
             <td>
                 {% if athlete.is_authenticated %}
-                <a href="{% url 'view-activities' event.id athlete.uid %}">view activities</a>
+                <a href="{% url 'view-activities' challenge.id athlete.uid %}">view activities</a>
                 {% endif %}
             </td>
             {% endif %}
@@ -44,20 +44,20 @@
 {% if user.is_superuser %}
 <h3>Admin only</h3>
 <p>
-    <a href="{% url 'save-activities-all' event.id %}" title="Saturday activities only from Strava">fetch all Strava activities</a>
+    <a href="{% url 'save-activities-all' challenge.id %}" title="Saturday activities only from Strava">fetch all Strava activities</a>
 </p>
 <p>
-    <a href="{% url 'save-parkruns-all' event.id %}" title="from Parkrun">fetch all Parkrun results</a>
+    <a href="{% url 'save-parkruns-all' challenge.id %}" title="from Parkrun">fetch all Parkrun results</a>
 </p>
 <p>
-    <a href="{% url 'calculate-deviations-all' event.id %}" title="from Strava">fetch all Strava split data to calculate deviations</a>
+    <a href="{% url 'calculate-deviations-all' challenge.id %}" title="from Strava">fetch all Strava split data to calculate deviations</a>
 </p>
 <p>
-    <a href="{% url 'athletes-scores' event.id %}" title="from Strava and Parkrun">score all the athletes in the competition and display the results</a>
+    <a href="{% url 'athletes-scores' challenge.id %}" title="from Strava and Parkrun">score all the athletes in the competition and display the results</a>
 </p>
-<form action="{% url 'delete-activities-all' event.id %}" method="post" onsubmit="return confirm('Delete saved activities for all users in this event?')">
+<form action="{% url 'delete-activities-all' challenge.id %}" method="post" onsubmit="return confirm('Delete saved activities for all users in this challenge?')">
     {% csrf_token %}
-    <button class="link" title="only deletes activities in this event from local database. does not delete from strava">delete all users' saved activities</button>
+    <button class="link" title="only deletes activities in this challenge from local database. does not delete from strava">delete all users' saved activities</button>
 </form>
 
 {% endif %}
@@ -65,9 +65,9 @@
 {% block nav-breadcrumbs %}
 <nav aria-label="Breadcrumbs">
   <div class="breadcrumbs">
-    <a href="{% url 'events' %}">Events</a>
+    <a href="{% url 'challenges' %}">Challenges</a>
     &gt;
-    <a href="{% url 'index' event.id %}">{{ event.title }}</a>
+    <a href="{% url 'index' challenge.id %}">{{ challenge.title }}</a>
   </div>
 </nav>
 {% endblock %}

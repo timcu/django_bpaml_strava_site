@@ -58,12 +58,12 @@ class Activity(models.Model):
             return None
 
 
-class Event(models.Model):
+class Challenge(models.Model):
     """
-    Each year is a new event with
+    Each year is a new challenge with
         title (e.g. "Pythonator Challenge 2027"),
         earliest_time, latest_time for activities,
-        score_factors_json to include all the factors which are used in scoring the event.
+        score_factors_json to include all the factors which are used in scoring the challenge.
             Code should read them using the score_factors property which fills in defaults for missing factors
     """
     title = models.CharField(max_length=200)
@@ -80,17 +80,17 @@ class Event(models.Model):
 
     @property
     def first_date(self) -> datetime.date | None:
-        """First day of event. None if event has no start"""
+        """First day of challenge. None if challenge has no start"""
         return self.earliest_time and self.earliest_time.astimezone(BASE_TZ).date()
 
     @property
     def last_date(self) -> datetime.date | None:
-        """Last day of event. None if event has no end. An event which ends at midnight does not include the next day"""
+        """Last day of challenge. None if challenge has no end. A challenge which ends at midnight does not include the next day"""
         return self.latest_time and (self.latest_time - datetime.timedelta(microseconds=1)).astimezone(BASE_TZ).date()
 
     @staticmethod
     def open_filter() -> models.Q:
-        """Select current and future events"""
+        """Select current and future challenges"""
         return models.Q(latest_time__isnull=True) | models.Q(latest_time__gt=timezone.now())
 
     def includes_date(self, date: datetime.date) -> bool:
@@ -99,7 +99,7 @@ class Event(models.Model):
 
     def activity_filter(self, prefix: str = "") -> models.Q:
         """
-        Select activities in this event by date, because parkrun results don't have a start time
+        Select activities in this challenge by date, because parkrun results don't have a start time
 
         prefix: path to activity when filtering another model e.g. "user__activity__"
         """
@@ -111,20 +111,20 @@ class Event(models.Model):
         return q
 
 
-class UserEvent(models.Model):
+class UserChallenge(models.Model):
     """
-    User specific details for each event, such as goal duration
-    User is entered in the event if this record exists and cancel_time is empty.
+    User specific details for each challenge, such as goal duration
+    User is entered in the challenge if this record exists and cancel_time is empty.
     """
     athlete = models.ForeignKey(User, on_delete=models.CASCADE)
-    event = models.ForeignKey(Event, on_delete=models.CASCADE)
+    challenge = models.ForeignKey(Challenge, on_delete=models.CASCADE)
     goal_duration = models.DurationField(default=None, null=True, blank=True)
-    cancel_time = models.DateTimeField("time in UTC when athlete left the event", default=None, null=True, blank=True)
+    cancel_time = models.DateTimeField("time in UTC when athlete left the challenge", default=None, null=True, blank=True)
 
     class Meta:
         constraints = [
-            models.UniqueConstraint(fields=["athlete", "event"], name="unique_athlete_event"),
+            models.UniqueConstraint(fields=["athlete", "challenge"], name="unique_athlete_challenge"),
         ]
 
     def __str__(self):
-        return f"{self.athlete} in {self.event}"
+        return f"{self.athlete} in {self.challenge}"

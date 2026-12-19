@@ -1,6 +1,6 @@
 {% extends 'django_bpaml_strava/base.html' %}
 {% block main %}
-<h1>Athletes' Scores in {{ event.title }}</h1>
+<h1>Athletes' Scores in {{ challenge.title }}</h1>
 {% if user.is_superuser %}
 <h3>Results - Admin only</h3>
 <table class="score">
@@ -32,8 +32,8 @@
             <td>{{athlete.score.num_negative_split}}</td>
             <td>{{athlete.score.sum_deviant|floatformat:1}}</td>
             <td>
-                <a href="{% url 'view-activities' event.id athlete.uid %}">view activities</a>
-                <a href="{% url 'view-athlete-chart' event.id athlete.uid %}">chart</a>
+                <a href="{% url 'view-activities' challenge.id athlete.uid %}">view activities</a>
+                <a href="{% url 'view-athlete-chart' challenge.id athlete.uid %}">chart</a>
             </td>
         </tr>
     {% endfor %}
@@ -80,11 +80,11 @@
 {% block nav-breadcrumbs %}
 <nav aria-label="Breadcrumbs">
   <div class="breadcrumbs">
-    <a href="{% url 'events' %}">Events</a>
+    <a href="{% url 'challenges' %}">Challenges</a>
     &gt;
-    <a href="{% url 'index' event.id %}">{{ event.title }}</a>
+    <a href="{% url 'index' challenge.id %}">{{ challenge.title }}</a>
     &gt;
-    <a href="{% url 'athletes-scores' event.id %}">Athletes' Scores</a>
+    <a href="{% url 'athletes-scores' challenge.id %}">Athletes' Scores</a>
   </div>
 </nav>
 {% endblock %}

@@ -1,0 +1,27 @@
+{% extends 'django_bpaml_strava/base.html' %}
+{% block main %}
+<h1>Challenges</h1>
+<table>
+    <tr>
+        <th>Challenge</th>
+        <th>First day</th>
+        <th>Last day</th>
+    </tr>
+    {% for challenge in challenges %}
+        <tr>
+            <td><a href="{% url 'index' challenge.id %}">{{ challenge.title }}</a></td>
+            <td>{{ challenge.first_date|date:"d M Y" }}</td>
+            <td>{{ challenge.last_date|date:"d M Y" }}</td>
+        </tr>
+    {% empty %}
+        <tr><td colspan="3">No challenges yet</td></tr>
+    {% endfor %}
+</table>
+{% endblock %}
+{% block nav-breadcrumbs %}
+<nav aria-label="Breadcrumbs">
+  <div class="breadcrumbs">
+    <a href="{% url 'challenges' %}">Challenges</a>
+  </div>
+</nav>
+{% endblock %}

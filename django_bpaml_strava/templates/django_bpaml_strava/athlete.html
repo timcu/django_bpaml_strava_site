@@ -53,7 +53,7 @@
         <td>{% if activity.volunteer_event %}<a href="{{activity.volunteer_url}}" target="_blank">{{activity.volunteer_event}}</a>{% endif %}</td>
         <td>
             {% if activity.polyline %}
-            <a href="{% url 'view-activity-map' event.id athlete.uid activity.activity_id %}" title="plot track on OpenStreetMap">map</a>
+            <a href="{% url 'view-activity-map' challenge.id athlete.uid activity.activity_id %}" title="plot track on OpenStreetMap">map</a>
             {% else %}
             {% if activity.duration_strava %}
                 <span title="Can't plot map because missing polyline">no polyline</span>
@@ -63,7 +63,7 @@
             {% endif %}
             {% if can_change %}
             |
-            <form class="inline" action="{% url 'delete-activity' event.id athlete.uid activity.activity_id %}" method="post">
+            <form class="inline" action="{% url 'delete-activity' challenge.id athlete.uid activity.activity_id %}" method="post">
                 {% csrf_token %}
                 <button class="link" title="does not delete from strava">delete</button>
             </form>
@@ -77,33 +77,33 @@
 </table>
 {% if can_change %}
 <p>
-    <a href="{% url 'save-activities' event.id athlete.uid %}" title="Saturday activities only for this athlete from Strava">fetch Strava activities</a>
+    <a href="{% url 'save-activities' challenge.id athlete.uid %}" title="Saturday activities only for this athlete from Strava">fetch Strava activities</a>
 </p>
 <p>
     {% if athlete.user.parkrun_id %}
-      <a href="{% url 'save-parkruns' event.id athlete.uid %}" title="from Parkrun for this athlete">fetch Parkrun results</a>
+      <a href="{% url 'save-parkruns' challenge.id athlete.uid %}" title="from Parkrun for this athlete">fetch Parkrun results</a>
     {% else %}
       <em title="edit member details and set Parkrun ID to be able to fetch Parkrun results or claim volunteer">No Parkrun ID</em>
     {% endif %}
 </p>
 <p>
     {% if athlete.user.parkrun_id %}
-      <a href="{% url 'volunteer' event.id athlete.uid %}" title="from Parkrun for this athlete">claim parkrun volunteer</a>
+      <a href="{% url 'volunteer' challenge.id athlete.uid %}" title="from Parkrun for this athlete">claim parkrun volunteer</a>
     {% endif %}
 </p>
 {% endif %}
 <p>
-    <a href="{% url 'view-athlete-chart' event.id athlete.uid %}">chart</a>
+    <a href="{% url 'view-athlete-chart' challenge.id athlete.uid %}">chart</a>
 </p>
 {% if user.is_superuser %}
 <p>
-    <a href="{% url 'calculate-deviation' event.id athlete.uid %}" title="fetch splits from strava for all saved activities and calculate standard deviations">calculate deviations</a>
+    <a href="{% url 'calculate-deviation' challenge.id athlete.uid %}" title="fetch splits from strava for all saved activities and calculate standard deviations">calculate deviations</a>
 </p>
 {% endif %}
 {% if can_change %}
-<form action="{% url 'delete-activities' event.id athlete.uid %}" method="post">
+<form action="{% url 'delete-activities' challenge.id athlete.uid %}" method="post">
     {% csrf_token %}
-    <button class="link" title="only deletes activities in this event for this athlete from local database. does not delete from strava">delete saved activities</button> (does not delete from strava)
+    <button class="link" title="only deletes activities in this challenge for this athlete from local database. does not delete from strava">delete saved activities</button> (does not delete from strava)
 </form>
 {% if list_strava_activities %}
 <h2>Other strava activities</h2>
@@ -129,12 +129,12 @@
         <td>{{ activity.distance }}</td>
         <td>{{ activity.elapsed_time }}</td>
         <td>{{ activity.moving_time }}</td>
-        <td><a href="{% url 'save-activity' event.id athlete.uid activity.id %}">save</a></td>
+        <td><a href="{% url 'save-activity' challenge.id athlete.uid activity.id %}">save</a></td>
     </tr>
     {% endfor %}
 </table>
 {% else %}
-<p><a href="{% url 'view-unsaved-activities-available-on-strava' event.id athlete.uid %}" title="including those outside normal distance or start time requirements">view unsaved activities available on strava</a> (for manual saving)</p>
+<p><a href="{% url 'view-unsaved-activities-available-on-strava' challenge.id athlete.uid %}" title="including those outside normal distance or start time requirements">view unsaved activities available on strava</a> (for manual saving)</p>
 {% endif %}
 {% endif %}
 {% else %}
@@ -144,11 +144,11 @@
 {% block nav-breadcrumbs %}
 <nav aria-label="Breadcrumbs">
   <div class="breadcrumbs">
-    <a href="{% url 'events' %}">Events</a>
+    <a href="{% url 'challenges' %}">Challenges</a>
     &gt;
-    <a href="{% url 'index' event.id %}">{{ event.title }}</a>
+    <a href="{% url 'index' challenge.id %}">{{ challenge.title }}</a>
     &gt;
-    <a href="{% url 'athlete' event.id athlete.uid %}">{{ athlete.user.first_name }} {{ athlete.user.last_name }}</a>
+    <a href="{% url 'athlete' challenge.id athlete.uid %}">{{ athlete.user.first_name }} {{ athlete.user.last_name }}</a>
   </div>
 </nav>
 {% endblock %}

@@ -1,5 +1,5 @@
 """
-The factors which control how an event is scored.
+The factors which control how a challenge is scored.
 
 This module must not import models because models.py imports it.
 """
@@ -17,8 +17,8 @@ def _factor(help_text: str, *, recommended: float, default: float = 0) -> Any:
     Declare a score factor
 
     help_text: description to show to users
-    recommended: initial value for new events
-    default: value used for events saved before this factor existed. Normally 0 so their scores don't change
+    recommended: initial value for new challenges
+    default: value used for challenges saved before this factor existed. Normally 0 so their scores don't change
     """
     return field(default=default, metadata={"help_text": help_text, "recommended": recommended})
 
@@ -39,7 +39,7 @@ class ScoreFactors:
     negative_split: float = _factor("bonus for 1km negative splits in each run", recommended=3)
     goal: float = _factor("penalty for each second slower than goal time", recommended=1)
     goal_bonus: float = _factor("bonus for reaching goal time", recommended=30)
-    # Default is not 0 because an event which counts no runs can't be scored
+    # Default is not 0 because a challenge which counts no runs can't be scored
     maximum_runs: int = _factor("maximum number of runs to be counted in score", recommended=8, default=8)
     influencer: float = _factor("bonus if position in parkrun is closer to a first timer or newbie", recommended=1)
 
@@ -65,12 +65,12 @@ class ScoreFactors:
 
 
 def recommended_score_factors() -> dict[str, float]:
-    """Default for Event.score_factors_json. Migrations refer to this function by name"""
+    """Default for Challenge.score_factors_json. Migrations refer to this function by name"""
     return ScoreFactors.recommended().to_dict()
 
 
 def validate_score_factors(value) -> None:
-    """Catch typing mistakes when an event is edited in a form or the admin site"""
+    """Catch typing mistakes when a challenge is edited in a form or the admin site"""
     if not isinstance(value, dict):
         raise ValidationError("Score factors must be a JSON object")
     errors = []
