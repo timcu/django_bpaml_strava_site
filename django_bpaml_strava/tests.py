@@ -162,12 +162,12 @@ class EventViewTests(TestCase):
         self.assertEqual(self.user.first_name, "Zoe")
         self.assertEqual(UserEvent.objects.count(), 2)
 
-    @mock.patch.object(views, "fetch_strava_token")
-    @mock.patch.object(views.requests, "get")
+    @mock.patch("django_bpaml_strava.views.fetch_strava_token")
+    @mock.patch("requests.get")
     def test_strava_fetch_uses_event_dates_and_all_pages(self, get, _token):
         calls = []
 
-        def respond(url, headers, params):
+        def respond(*_args, params, **_kwargs):
             calls.append(dict(params))
             return mock.Mock(ok=True, json=lambda: [{"id": 1}] * (200 if params["page"] == 1 else 3))
 
@@ -177,7 +177,22 @@ class EventViewTests(TestCase):
         self.assertEqual(calls[0]["after"], int(brisbane(2027, 1, 1).timestamp()))
         self.assertEqual(calls[0]["before"], int(brisbane(2027, 4, 1).timestamp()))
 
-    @mock.patch.object(views.requests, "get")
+    @mock.patch("requests.get")
+    def test_volunteer_claim(self, get):
+        self.user.parkrun_id = 7
+        self.user.save()
+        get.return_value = mock.Mock(content=b"""
+            <div class="Results-header"><h1>New Farm parkrun</h1>
+                <span class="format-date">2027-01-16</span><span>#300</span></div>
+            <div id="content"><table class="Volunteers-table"><a href="/parkrunner/7">Ann</a></table></div>""")
+        response = self.client.post(reverse("volunteer", args=[self.event27.id, 11]),
+                                    {"volunteer-location": "New Farm", "volunteer-event": "300"})
+        self.assertRedirects(response, reverse("view-activities", args=[self.event27.id, 11]))
+        self.assertEqual(get.call_args.args[0], "https://www.parkrun.com.au/newfarm/results/300/")
+        activity = Activity.objects.get(date=datetime.date(2027, 1, 16))
+        self.assertEqual((activity.location, activity.volunteer_event), ("New Farm", 300))
+
+    @mock.patch("requests.get")
     def test_parkrun_fetch_uses_event_dates(self, get):
         self.user.parkrun_id = 7
         self.user.save()
@@ -231,8 +246,8 @@ class PermissionTests(TestCase):
     def url(self, name, *args):
         return reverse(name, args=[self.event.id, *args])
 
-    @mock.patch.object(views, "fetch_strava_token")
-    @mock.patch.object(views.requests, "get")
+    @mock.patch("django_bpaml_strava.views.fetch_strava_token")
+    @mock.patch("requests.get")
     def test_other_athlete_is_forbidden(self, get, token):
         self.client.force_login(self.other, backend=BACKEND)
         for name, *args in (["delete-activity", 11, 5], ["delete-activities", 11], ["save-activity", 11, 9],
