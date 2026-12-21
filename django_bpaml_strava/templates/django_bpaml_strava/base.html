@@ -5,9 +5,9 @@
 {% block extrastyle %}
 <link rel="stylesheet" href="{% static 'django_bpaml_strava/bpaml.css' %}">
 {% endblock %}
-{% block title %}Betty{% endblock %}
+{% block title %}Pythonator 5k Challenge{% endblock %}
 {% block branding %}
-<div id="site-name"><a href="{% url 'challenges' %}">{{ site_header|default:_("Betty's challenge") }}</a></div>
+<div id="site-name"><a href="{% url 'challenges' %}">{{ site_header|default:_("Pythonator 5k challenge") }}</a></div>
 {% include "admin/color_theme_toggle.html" %}
 {% endblock %}
 {% block content %}
@@ -38,7 +38,7 @@
         <div class="bpaml-instructions">
         {% if user.is_authenticated %}
         {% if not user.parkrun_id %}
-        <p>Please [update member details] above and provide Parkrun ID so that Parkrun results can be fetched automatically</p>
+        <p>Please <a class="btnlink" href="{% if challenge %}{% url 'challenge-member-edit' challenge.id %}{% else %}{% url 'member-edit' %}{% endif %}">{% if challenge %}Enter challenge or update details{% else %}Update member details{% endif %}</a> and provide Parkrun ID so that Parkrun results can be fetched automatically</p>
         <p>By providing the Parkrun ID, user is explicitly consenting to their results being collected from Parkrun</p>
         {% endif %}
         {% else %}
