@@ -22,6 +22,7 @@ import polyline
 import plotly.graph_objects as go
 from requests import HTTPError
 
+from django_bpaml_strava.goal import update_goals
 from django_bpaml_strava.models import Activity, Challenge, UserChallenge
 from django_bpaml_strava.parkrun_fetcher import fetch_all_parkruns_for_parkrunner, fetch_parkrun_at_location
 from django_bpaml_strava.scoring import min_sec, pace_std_dev, score_for_athlete
@@ -472,6 +473,20 @@ def delete_activities_all(request, challenge_id):
     return redirect('index', challenge_id=challenge_id)
 
 
+def save_goal_override(user_challenge: UserChallenge, minutes: str, seconds: str | None) -> None:
+    """Save the goal typed by a superuser. If minutes are blank, or not changed from the calculated goal, then it is not an override"""
+    if minutes:
+        goal_duration = datetime.timedelta(minutes=int(minutes), seconds=int(seconds or 0))
+        if goal_duration == user_challenge.goal_duration:
+            return
+        user_challenge.goal_is_override = True
+    else:
+        goal_duration = None
+        user_challenge.goal_is_override = False
+    user_challenge.goal_duration = goal_duration
+    user_challenge.save(update_fields=["goal_duration", "goal_is_override"])
+
+
 @login_required()
 def member(request, challenge_id=None):
     """Update member details for currently logged-in user
@@ -479,26 +494,33 @@ def member(request, challenge_id=None):
     First name
     Last name
     Parkrun ID
-    Goal Duration - only if challenge_id supplied. Saving enters the user in the challenge, or enters them again if they had left
+    Goal Duration - only for superusers and if challenge_id supplied. Leave blank to calculate it from parkrun results
+
+    If challenge_id is supplied, saving enters the user in the challenge, or enters them again if they had left
     """
     challenge = None if challenge_id is None else get_object_or_404(Challenge, pk=challenge_id)
     user = request.user
     if request.method == "POST":
         user.first_name = request.POST.get("first-name", user.first_name)
         user.last_name = request.POST.get("last-name", user.last_name)
-        user.parkrun_id = request.POST.get("parkrun-id") or None  # converts empty string to None
+        previous_parkrun_id = user.parkrun_id
+        user.parkrun_id = int(request.POST.get("parkrun-id") or 0) or None  # converts empty string to None
         user.save()
+        is_new_parkrun_id = user.parkrun_id != previous_parkrun_id
+        if challenge is not None:
+            user_challenge, _ = UserChallenge.objects.update_or_create(athlete=user, challenge=challenge,
+                                                                       defaults={"cancel_time": None})
+            if user.is_superuser and "goal-minutes" in request.POST:
+                save_goal_override(user_challenge, request.POST["goal-minutes"], request.POST.get("goal-seconds"))
+        if is_new_parkrun_id:
+            # Goals calculated from another parkrunner's results are not valid
+            UserChallenge.objects.filter(
+                athlete=user, goal_is_override=False, challenge__in=Challenge.objects.filter(Challenge.open_filter())
+            ).update(goal_duration=None)
+        if challenge is not None or is_new_parkrun_id:
+            update_goals(request, user)
         if challenge is None:
             return redirect("challenges")
-        if request.POST.get("goal-minutes") == "":
-            goal_duration = None
-        else:
-            seconds = int(request.POST.get("goal-minutes")) * 60
-            if request.POST.get("goal-seconds") != "":
-                seconds += int(request.POST.get("goal-seconds"))
-            goal_duration = datetime.timedelta(seconds=seconds)
-        UserChallenge.objects.update_or_create(athlete=user, challenge=challenge,
-                                               defaults={"goal_duration": goal_duration, "cancel_time": None})
         return redirect("index", challenge_id=challenge_id)
     context = {"challenge": challenge}
     if challenge is not None:
@@ -507,14 +529,13 @@ def member(request, challenge_id=None):
                     .order_by(F("challenge__earliest_time").desc(nulls_last=True)).first())
         # User.goal_duration is the goal saved before there were challenges
         previous_goal = previous.goal_duration if previous else user.goal_duration
-        if user_challenge:
-            goal_duration = user_challenge.goal_duration
-        else:
-            goal_duration = previous_goal or datetime.timedelta(minutes=25)
+        goal_duration = user_challenge.goal_duration if user_challenge else None
+        context["goal_is_override"] = user_challenge is not None and user_challenge.goal_is_override
         context["is_entered"] = user_challenge is not None and user_challenge.cancel_time is None
         if goal_duration is None and previous_goal is not None:
             context["previous_goal"] = min_sec(previous_goal)
         if goal_duration is not None:
+            context["goal"] = min_sec(goal_duration)
             context["goal_minutes"] = int(goal_duration.total_seconds() // 60)
             context["goal_seconds"] = int(goal_duration.total_seconds() % 60)
     return render(request, "django_bpaml_strava/member.html", context=context)

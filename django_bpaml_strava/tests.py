@@ -3,15 +3,20 @@ from importlib import import_module
 from unittest import mock
 
 from allauth.socialaccount.models import SocialAccount
+from bs4 import BeautifulSoup
 from django.apps import apps
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError, transaction
 from django.test import SimpleTestCase, TestCase
 from django.urls import reverse
 from django.utils import timezone
+import requests
 
 from django_bpaml_strava import views
+from django_bpaml_strava.age_grade import age_grade_percent, duration_for_age_grade, estimate_age
+from django_bpaml_strava.goal import GoalError, calculate_goal_duration, estimate_age_on, goal_age_grade
 from django_bpaml_strava.models import Activity, BASE_TZ, Challenge, User, UserChallenge
+from django_bpaml_strava.parkrun_fetcher import parse_age_category
 from django_bpaml_strava.score_factors import ScoreFactors, validate_score_factors
 from django_bpaml_strava.scoring import score_for_athlete
 
@@ -147,7 +152,8 @@ class ChallengeViewTests(TestCase):
                 self.assertEqual(Activity.objects.filter(date__year=2026).count(), 3)
                 transaction.set_rollback(True)
 
-    def test_member_form_enters_challenge(self):
+    @mock.patch("requests.get", side_effect=requests.exceptions.ConnectionError)
+    def test_member_form_enters_challenge(self, _get):
         challenge = self.create_challenge(2028, {})
         data = {"first-name": "Ann", "last-name": "B", "parkrun-id": "7", "goal-minutes": "24", "goal-seconds": "30"}
         for _ in range(2):  # second save updates
@@ -344,3 +350,197 @@ class ChallengeEntryTests(TestCase):
         self.login()
         self.assertContains(self.client.get(reverse("challenge-member-edit", args=[self.current.id])),
                             "Your previous goal was 23:00")
+
+
+def minutes(m, s=0):
+    return datetime.timedelta(minutes=m, seconds=s)
+
+
+class AgeGradeTests(SimpleTestCase):
+    def test_standards(self):
+        self.assertEqual(age_grade_percent("M", 25, minutes(12, 54)), 100)
+        self.assertEqual(age_grade_percent("W", 60, minutes(19, 8) * 2), 50)
+
+    def test_reverse_calculations(self):
+        for sex, age, duration in (("M", 62, minutes(26, 31)), ("W", 45, minutes(31, 2)), ("M", 80, minutes(58, 1))):
+            with self.subTest(sex=sex, age=age):
+                percent = round(age_grade_percent(sex, age, duration), 2)
+                self.assertEqual(estimate_age(sex, duration, percent, min_age=20), age)
+                self.assertEqual(duration_for_age_grade(sex, age, percent), duration)
+
+    def test_age_range_separates_children_from_adults(self):
+        # Standard is 851 seconds for men aged 14 and 45
+        percent = age_grade_percent("M", 14, minutes(25))
+        self.assertEqual(estimate_age("M", minutes(25), percent, 11, 18), 14)
+        self.assertEqual(estimate_age("M", minutes(25), percent, 40, 49), 45)
+
+
+class GoalCalculationTests(SimpleTestCase):
+    challenge = Challenge(title="2027", earliest_time=brisbane(2027, 1, 1), latest_time=brisbane(2027, 4, 1))
+    category = ("M", 60, 64)
+
+    @staticmethod
+    def parkruns(age_grades, last=datetime.date(2026, 12, 1)):
+        """Weekly parkruns, latest first"""
+        return [{"date": last - datetime.timedelta(weeks=i), "age_grade": g, "parkrun_duration": minutes(25)}
+                for i, g in enumerate(age_grades)]
+
+    def test_rank(self):
+        for count, expected in ((100, 95), (97, 95), (95, 95), (50, 50), (1, 1)):
+            with self.subTest(count):
+                self.assertEqual(goal_age_grade(self.parkruns(range(1, count + 1)), self.challenge), expected)
+
+    def test_only_last_100_before_cutoff(self):
+        # 2 Dec 2026 is 30 days before the challenge so is not included. Nor is the 101st latest
+        parkruns = (self.parkruns([99], datetime.date(2026, 12, 2)) + self.parkruns(list(range(1, 101)) + [98] * 20))
+        self.assertEqual(goal_age_grade(parkruns, self.challenge), 95)
+
+    def test_no_parkruns(self):
+        with self.assertRaises(GoalError):
+            calculate_goal_duration(self.parkruns([60], datetime.date(2026, 12, 2)), self.category, self.challenge)
+
+    def run_at(self, date, age, duration=minutes(26, 31)):
+        return {"date": date, "parkrun_duration": duration, "age_grade": round(age_grade_percent("M", age, duration), 2)}
+
+    def test_age_uses_parkrun_closest_to_one_year_before_end(self):
+        parkruns = [self.run_at(datetime.date(2026, 11, 28), 62), self.run_at(datetime.date(2026, 4, 4), 61),
+                    self.run_at(datetime.date(2025, 6, 7), 61)]
+        self.assertEqual(estimate_age_on(datetime.date(2027, 3, 31), parkruns, self.category), 62)
+
+    def test_age_when_closest_parkrun_is_years_earlier(self):
+        parkruns = [self.run_at(datetime.date(2023, 4, 1), 60)]
+        self.assertEqual(estimate_age_on(datetime.date(2027, 3, 31), parkruns, self.category), 64)
+
+    def test_goal(self):
+        parkruns = [self.run_at(datetime.date(2026, 4, 4), 61)]
+        # Same age grade one year older: 26:31 * 979 / 971
+        self.assertEqual(calculate_goal_duration(parkruns, self.category, self.challenge), minutes(26, 44))
+
+    def test_missing_information(self):
+        parkruns = [self.run_at(datetime.date(2026, 4, 4), 61)]
+        for category, challenge in ((None, self.challenge), (self.category, Challenge(title="Open"))):
+            with self.assertRaises(GoalError):
+                calculate_goal_duration(parkruns, category, challenge)
+
+    def test_category(self):
+        for text, expected in (("VM60-64", ("M", 60, 64)), ("SW25-29", ("W", 25, 29)), ("JM10", ("M", 5, 10)),
+                               ("JW11-14", ("W", 11, 14)), ("", None)):
+            with self.subTest(text):
+                soup = BeautifulSoup(f"<p>\n  Most recent age category was {text}\n</p>", "lxml")
+                self.assertEqual(parse_age_category(soup), expected)
+
+
+@mock.patch("requests.get")
+class GoalEntryTests(TestCase):
+    def setUp(self):
+        self.challenge = self.create_challenge("Next", 60)
+        self.user = PermissionTests.create_athlete("a", "11", parkrun_id=7)
+        # One parkrun a year before the end of the challenge, when athlete was 61
+        self.date = self.challenge.last_date - datetime.timedelta(days=365)
+        self.expected = minutes(26, 44)
+
+    @staticmethod
+    def create_challenge(title, days):
+        start = timezone.now() + datetime.timedelta(days=days)
+        return Challenge.objects.create(title=title, earliest_time=start, latest_time=start + datetime.timedelta(days=90))
+
+    def page(self):
+        return mock.Mock(content=f"""<p>Most recent age category was VM60-64</p>
+            <table><caption>All  Results</caption><tbody><tr><td>Here</td><td>{self.date:%d/%m/%Y}</td><td>1</td>
+            <td>1</td><td>26:31</td><td>{age_grade_percent("M", 61, minutes(26, 31)):.2f}%</td><td></td></tr>
+            </tbody></table>""".encode())
+
+    def goal(self, challenge=None):
+        user_challenge = UserChallenge.objects.get(athlete=self.user, challenge=challenge or self.challenge)
+        return user_challenge.goal_duration, user_challenge.goal_is_override
+
+    def login(self):
+        self.client.force_login(self.user, backend=BACKEND)
+
+    def save(self, challenge=True, **data):
+        url = reverse("challenge-member-edit", args=[self.challenge.id]) if challenge else reverse("member-edit")
+        return self.client.post(url, {"parkrun-id": "7"} | {k.replace("_", "-"): v for k, v in data.items()})
+
+    def make_superuser(self):
+        self.user.is_superuser = self.user.is_staff = True
+        self.user.save()
+
+    def enter(self, **kwargs):
+        """Enter without logging in, which would calculate the goal"""
+        UserChallenge.objects.create(athlete=self.user, challenge=self.challenge, **kwargs)
+
+    def test_athlete_goal_is_calculated_and_typed_goal_ignored(self, get):
+        get.return_value = self.page()
+        self.enter()
+        self.login()
+        get.assert_not_called()
+        self.save(goal_minutes="50", goal_seconds="0")
+        self.assertEqual(self.goal(), (self.expected, False))
+        response = self.client.get(reverse("challenge-member-edit", args=[self.challenge.id]))
+        self.assertContains(response, "26:44")
+        self.assertNotContains(response, "goal-minutes")
+
+    def test_entering_parkrun_id_calculates_goals_of_open_challenges(self, get):
+        get.return_value = self.page()
+        self.user.parkrun_id = None
+        self.user.save()
+        past = self.create_challenge("Past", -200)
+        self.enter()
+        UserChallenge.objects.create(athlete=self.user, challenge=past, goal_duration=minutes(20))
+        self.login()
+        self.save(parkrun_id="")
+        self.assertEqual(self.goal(), (None, False))
+        get.assert_not_called()
+        self.save(challenge=False)
+        self.assertEqual(self.goal(), (self.expected, False))
+        self.assertEqual(self.goal(past), (minutes(20), False))
+
+    def test_login_calculates_goal_when_entered(self, get):
+        get.return_value = self.page()
+        # A browser login, because messages need a complete request
+        self.user.set_password("pw")
+        self.make_superuser()
+        self.client.post(reverse("admin:login"), {"username": "a", "password": "pw"})
+        self.assertEqual(self.goal(), (self.expected, False))
+        self.client.post(reverse("admin:login"), {"username": "a", "password": "pw"})
+        self.assertEqual(get.call_count, 1)
+
+    def test_parkrun_unavailable_keeps_goal(self, get):
+        get.side_effect = requests.exceptions.Timeout
+        self.enter(goal_duration=minutes(24))
+        self.login()
+        with self.assertLogs("django_bpaml_strava.goal", "ERROR"):
+            self.assertEqual(self.save().status_code, 302)
+        self.assertEqual(self.goal(), (minutes(24), False))
+        with self.assertLogs("django_bpaml_strava.goal", "ERROR"):
+            self.save(parkrun_id="8")  # goal belonged to another parkrunner
+        self.assertEqual(self.goal(), (None, False))
+
+    def test_superuser_override(self, get):
+        get.return_value = self.page()
+        self.make_superuser()
+        self.enter()
+        self.login()
+        self.save(goal_minutes="", goal_seconds="")
+        self.assertEqual(self.goal(), (self.expected, False))
+        self.save(goal_minutes="26", goal_seconds="44", parkrun_id="8")  # not changed so not an override
+        self.assertEqual(self.goal(), (self.expected, False))
+        self.save(goal_minutes="24", goal_seconds="30")
+        self.assertEqual(self.goal(), (minutes(24, 30), True))
+        self.save(goal_minutes="24", goal_seconds="30")
+        self.assertEqual(self.goal(), (minutes(24, 30), True))
+        self.save(goal_minutes="", goal_seconds="")
+        self.assertEqual(self.goal(), (self.expected, False))
+
+    def test_override_in_admin_is_kept_when_athlete_saves(self, get):
+        get.return_value = self.page()
+        self.enter()
+        admin = User.objects.create(username="admin", email="ad@example.com", is_superuser=True, is_staff=True)
+        self.client.force_login(admin, backend=BACKEND)
+        user_challenge = UserChallenge.objects.get(athlete=self.user)
+        self.client.post(reverse("admin:django_bpaml_strava_userchallenge_change", args=[user_challenge.pk]),
+                         {"athlete": self.user.pk, "challenge": self.challenge.pk, "goal_duration": "00:23:00"})
+        self.assertEqual(self.goal(), (minutes(23), True))
+        self.login()
+        self.save()
+        self.assertEqual(self.goal(), (minutes(23), True))

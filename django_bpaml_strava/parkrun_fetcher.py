@@ -6,6 +6,7 @@ from bs4 import BeautifulSoup
 from django.contrib import messages
 import requests
 
+from django_bpaml_strava.age_grade import MAX_AGE, MIN_AGE
 from django_bpaml_strava.models import Challenge
 
 
@@ -22,12 +23,12 @@ HEADERS_PARKRUN = {
 }
 
 
-def fetch_all_parkruns_for_parkrunner(request, social_account, challenge: Challenge):
-    """Fetch all the parkrun results for a user during challenge without saving them"""
-    parkrun_id = social_account.user.parkrun_id
+def fetch_parkrunner_page(request, user):
+    """Fetch the page which has all the parkrun results for a user"""
+    parkrun_id = user.parkrun_id
     if parkrun_id is None:
-        messages.error(request, f"Parkrun id not found for user {social_account.user.get_full_name()}")
-        raise TypeError(f"Parkrun id not found for user {social_account.user.get_full_name()}")
+        messages.error(request, f"Parkrun id not found for user {user.get_full_name()}")
+        raise TypeError(f"Parkrun id not found for user {user.get_full_name()}")
     url = f"https://www.parkrun.com.au/parkrunner/{parkrun_id}/all/"
 
     response = requests.get(url, headers=HEADERS_PARKRUN, timeout=10)
@@ -58,38 +59,67 @@ def fetch_all_parkruns_for_parkrunner(request, social_account, challenge: Challe
         messages.error(request, "An unexpected error occurred. Please try again.")
         raise
 
-    tables = soup.find_all("table")
-    for table in tables:
-        caption_text = table.find("caption").get_text()
-        if caption_text and caption_text.strip() == "All  Results":
-            t = table
+    return soup
+
+
+def parse_duration(text: str) -> datetime.timedelta:
+    """Convert mm:ss or h:mm:ss"""
+    total_seconds = 0
+    for part in text.strip().split(":"):
+        total_seconds = total_seconds * 60 + int(part)
+    return datetime.timedelta(seconds=total_seconds)
+
+
+def parse_parkruns(request, soup) -> list[dict]:
+    """All the results on the parkrunner page, on any day of the week. age_grade is None if parkrun doesn't show one"""
+    for table in soup.find_all("table"):
+        caption = table.find("caption")
+        if caption and caption.get_text().strip() == "All  Results":
             break
     else:
         messages.info(request, "No parkrun results found")
         raise ValueError("No parkrun results found in html")
 
-    trs = t.tbody.find_all("tr")
+    trs = table.tbody.find_all("tr")
     messages.info(request, f"Found {len(trs)} parkrun results")
     logger.info(f"Found {len(trs)} parkrun results")
-    dct_parkruns_by_date = {}
+    parkruns = []
     for tr in trs:
-        tds = tr.find_all("td")
-        parkrun_date = datetime.datetime.strptime(tds[1].get_text(), "%d/%m/%Y").date()
+        # Event, Run Date, Run Number, Pos, Time, AgeGrade, PB?
+        texts = [td.get_text().strip() for td in tr.find_all("td")]
+        age_grade = re.fullmatch(r"(\d+(?:\.\d+)?)\s*%", texts[5]) if len(texts) > 5 else None
+        parkruns.append({"location": texts[0],
+                         "date": datetime.datetime.strptime(texts[1], "%d/%m/%Y").date(),
+                         "parkrun_duration": parse_duration(texts[4]),
+                         "age_grade": float(age_grade[1]) if age_grade else None})
+    return parkruns
+
+
+def parse_age_category(soup) -> tuple[str, int, int] | None:
+    """
+    Sex (M or W), youngest age and oldest age of the most recent age category on the parkrunner page
+
+    e.g. VM60-64 is ("M", 60, 64). JM10 is for children up to 10. None if there isn't a category with a sex
+    """
+    match = re.search(r"Most recent age category was\s+[JSV]([MW])(\d+)(?:-(\d+))?", soup.get_text())
+    if match is None:
+        return None
+    sex, first, last = match[1], int(match[2]), match[3]
+    if last is not None:
+        return sex, first, int(last)
+    return (sex, MIN_AGE, first) if first <= 10 else (sex, first, MAX_AGE)
+
+
+def fetch_all_parkruns_for_parkrunner(request, social_account, challenge: Challenge):
+    """Fetch all the parkrun results for a user during challenge without saving them"""
+    dct_parkruns_by_date = {}
+    for dct_parkrun in parse_parkruns(request, fetch_parkrunner_page(request, social_account.user)):
+        parkrun_date = dct_parkrun["date"]
         if challenge.includes_date(parkrun_date) and parkrun_date.weekday() == 5:
-            time_parts = tds[4].get_text().split(":")
-            part_seconds = 1
-            total_seconds = 0
-            # total the seconds, minutes and, if exists, hours
-            for t in time_parts[::-1]:
-                total_seconds += int(t) * part_seconds
-                part_seconds *= 60
-            dct_parkrun = {"location": tds[0].get_text(),
-                           "date": parkrun_date,
-                           "parkrun_duration": datetime.timedelta(seconds=total_seconds)}
             dct_parkruns_by_date[parkrun_date] = dct_parkrun
             logger.info(f"Save dict {dct_parkrun=}")
         else:
-            logger.debug(f"Reject Location: {tds[0].get_text()}, Date: {parkrun_date}, Time: {tds[4].get_text()}")
+            logger.debug(f"Reject {dct_parkrun=}")
     return dct_parkruns_by_date
 
 

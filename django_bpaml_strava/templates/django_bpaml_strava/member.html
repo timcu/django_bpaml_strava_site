@@ -23,11 +23,19 @@
         <tr>
             <td>Goal time:</td>
             <td>
+                {% if user.is_superuser %}
                 <input type="text" name="goal-minutes" value="{{ goal_minutes|default_if_none:'' }}" size="4">
                 :
                 <input type="text" name="goal-seconds" value="{{ goal_seconds|default_if_none:'' }}" size="4">
+                {% else %}
+                {{ goal|default:"Not calculated yet" }}
+                {% endif %}
             </td>
-            <td>Your goal time in minutes and seconds e.g. 25:52{% if previous_goal %}. Your previous goal was {{ previous_goal }}{% endif %}</td>
+            <td>
+                {% if goal_is_override %}Set by an administrator.{% else %}Calculated from the age grades of your parkruns when you save your details with a Parkrun ID.{% endif %}
+                {% if user.is_superuser %}Type a time in minutes and seconds e.g. 25:52 to override the calculation, or leave blank to calculate.{% endif %}
+                {% if previous_goal %}Your previous goal was {{ previous_goal }}{% endif %}
+            </td>
         </tr>
         {% endif %}
     </table>

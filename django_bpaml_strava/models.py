@@ -119,6 +119,7 @@ class UserChallenge(models.Model):
     athlete = models.ForeignKey(User, on_delete=models.CASCADE)
     challenge = models.ForeignKey(Challenge, on_delete=models.CASCADE)
     goal_duration = models.DurationField(default=None, null=True, blank=True)
+    goal_is_override = models.BooleanField("goal was set by an administrator so don't calculate it", default=False)
     cancel_time = models.DateTimeField("time in UTC when athlete left the challenge", default=None, null=True, blank=True)
 
     class Meta:
