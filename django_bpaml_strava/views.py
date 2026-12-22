@@ -24,7 +24,8 @@ from requests import HTTPError
 
 from django_bpaml_strava.goal import update_goals
 from django_bpaml_strava.models import Activity, Challenge, UserChallenge
-from django_bpaml_strava.parkrun_fetcher import fetch_all_parkruns_for_parkrunner, fetch_parkrun_at_location
+from django_bpaml_strava.parkrun_events import get_parkrun_event, influencer_points_by_date, save_volunteer
+from django_bpaml_strava.parkrun_fetcher import fetch_all_parkruns_for_parkrunner, parkrun_event_url
 from django_bpaml_strava.scoring import min_sec, pace_std_dev, score_for_athlete
 from django_bpaml_strava.strava_token import fetch_strava_token
 
@@ -124,7 +125,9 @@ def athletes_scores(request, challenge_id):
     factors = challenge.score_factors
     list_social_accounts = list_active_strava_accounts(challenge)
     for sa in list_social_accounts:
-        sa.score = score_for_athlete(sa.user.activity_set.all(), sa.goal_duration, factors)
+        activities = sa.user.activity_set.all()
+        sa.score = score_for_athlete(activities, sa.goal_duration, factors,
+                                     influencer_points_by_date(sa.user, activities, factors.influencer))
     list_social_accounts = sorted(list_social_accounts, key=lambda a: a.score.get('total', -1000), reverse=True)
     for i, sa in enumerate(list_social_accounts):
         sa.score['place'] = i + 1
@@ -403,6 +406,7 @@ def create_activity_from_parkrun(social_account: SocialAccount, dct_parkrun):
         logger.info(f"Link {dct_parkrun['date']=} {dct_parkrun['location']} to {a.date=} ")
         a.location = dct_parkrun["location"]
         a.parkrun_duration = dct_parkrun["parkrun_duration"]
+        a.parkrun_url = dct_parkrun["url"]
     else:
         logger.info(f"Create {dct_parkrun['date']=} {dct_parkrun['location']}")
         a = Activity.objects.create(
@@ -411,6 +415,7 @@ def create_activity_from_parkrun(social_account: SocialAccount, dct_parkrun):
             date=dct_parkrun["date"],
             parkrun_duration=dct_parkrun["parkrun_duration"],
             location=dct_parkrun["location"],
+            parkrun_url=dct_parkrun["url"],
             distance=5000,
         )
     a.save()
@@ -448,6 +453,46 @@ def fetch_and_save_parkruns_all(request, challenge_id):
         messages.info(request, "All users' parkruns fetched and saved")
     else:
         messages.info(request, "Superuser access required to fetch all users' parkruns")
+    return redirect('index', challenge_id=challenge_id)
+
+
+@login_required
+def fetch_parkrun_events(request, challenge_id):
+    """
+    Cache the results page of every parkrun run by athletes in the challenge, and save which athletes volunteered at them
+
+    Each page is only fetched once. If parkrun stops responding, the pages fetched so far are kept - requires admin access
+    """
+    challenge = get_object_or_404(Challenge, pk=challenge_id)
+    if not request.user.is_superuser:
+        messages.info(request, "Superuser access required to fetch parkrun event results")
+        return redirect('index', challenge_id=challenge_id)
+    users = [sa.user for sa in list_active_strava_accounts(challenge)]
+    dates = {a.parkrun_url: a.date for user in users for a in user.activity_set.all() if a.parkrun_url}
+    num_without_url = sum(1 for user in users for a in user.activity_set.all() if a.parkrun_duration and not a.parkrun_url)
+    if num_without_url:
+        logger.info(f"{num_without_url} parkruns have no event url. Fetch all Parkrun results to get them")
+    num_events = num_volunteers = 0
+    # Latest first because the total runs shown by parkrun become out of date
+    for url in sorted(dates, key=dates.get, reverse=True):
+        try:
+            event = get_parkrun_event(request, url)
+        except ValueError as e:
+            logger.warning(f"Unable to read {url} {e}")
+            messages.warning(request, f"No parkrun results found at {url}")
+            continue
+        except HTTPError as e:
+            if e.response is not None and e.response.status_code == 404:
+                logger.info(f"No parkrun results found at {url} 404")
+                continue
+            logger.info(f"No parkrun results found at {url} HTTPError")
+            break
+        except requests.exceptions.RequestException:
+            logger.warning(f"Unable to fetch parkrun results at {url} RequestException")
+            break
+        num_events += 1
+        num_volunteers += sum(save_volunteer(user, event) for user in users)
+    messages.info(request, f"{num_events} of {len(dates)} parkrun events are available, with {num_volunteers} volunteers in this challenge")
     return redirect('index', challenge_id=challenge_id)
 
 
@@ -564,49 +609,20 @@ def volunteer(request, challenge_id, strava_id):
     challenge = get_object_or_404(Challenge, pk=challenge_id)
     social_account = social_account_with_sorted_activities(strava_id, challenge)
     if request.method == "POST":
-        parkrun_id = str(social_account.user.parkrun_id)
-        location = request.POST.get("volunteer-location")
-        # Convert to lower case and remove all characters which are not letter of the alphabet
-        location = re.sub(r'[^a-z]', '', location.lower())
         # If event number missing (empty str), check latest results
-        event_number = request.POST.get("volunteer-event") or "latestresults"
+        url = parkrun_event_url(request.POST.get("volunteer-location"), request.POST.get("volunteer-event") or "latestresults")
         try:
-            soup = fetch_parkrun_at_location(request, location, event_number)
-        except (requests.exceptions.Timeout, requests.exceptions.HTTPError, requests.exceptions.ConnectionError, requests.exceptions.RequestException):
+            event = get_parkrun_event(request, url)
+        except requests.exceptions.RequestException:
             return redirect('view-activities', challenge_id=challenge_id, strava_id=strava_id)
-        # print(soup)
-        # return redirect('view-activities', challenge_id=challenge_id, strava_id=strava_id)
-        div_content = soup.find("div", {"id": "content"})
-        table = div_content.find("table", {"class": "Volunteers-table"})
-        volunteer_links = table.find_all("a", href=True)
-        volunteer_ids = [link["href"].split('/')[-1] for link in volunteer_links if "parkrunner" in link["href"]]
-        logger.info(f"{volunteer_ids=}")
-        if parkrun_id in volunteer_ids:
-            div_results_header = soup.find("div", {"class": "Results-header"})
-            location = div_results_header.find("h1").get_text().replace(" parkrun", "")
-            span_date = div_results_header.find("span", {"class": "format-date"})
-            parkrun_date = datetime.datetime.strptime(span_date.get_text(), "%Y-%m-%d").date()
-            span_challenge = div_results_header.find_all("span")[-1]
-            volunteer_event = int(span_challenge.get_text().replace("#", ""))
-            if not challenge.includes_date(parkrun_date):
-                messages.warning(request, f"Saved, but {parkrun_date:%d %b %Y} is not in {challenge.title}")
-            for a in Activity.objects.filter(athlete=social_account.user):
-                if parkrun_date == a.date:
-                    a.location = location
-                    a.volunteer_event = volunteer_event
-                    a.save()
-                    break
-            else:
-                a = Activity.objects.create(
-                    athlete=social_account.user,
-                    activity_id=int(f"{parkrun_id}{parkrun_date:%Y%m%d}"),
-                    date=parkrun_date,
-                    volunteer_event=volunteer_event,
-                    location=location,
-                )
-                a.save()
-        else:
+        except ValueError:
+            logger.exception(f"Unable to read {url}")
+            messages.error(request, f"No parkrun results found at {url}")
+            return redirect('view-activities', challenge_id=challenge_id, strava_id=strava_id)
+        if not save_volunteer(social_account.user, event):
             messages.warning(request, "You are not listed as a volunteer at that event.")
+        elif not challenge.includes_date(event.date):
+            messages.warning(request, f"Saved, but {event.date:%d %b %Y} is not in {challenge.title}")
         return redirect('view-activities', challenge_id=challenge_id, strava_id=strava_id)
     else:
         context = {'challenge': challenge, 'athlete': social_account}
@@ -642,8 +658,10 @@ def view_athlete_activity_chart(request, challenge_id, strava_id):
     social_account = social_account_with_sorted_activities(strava_id, challenge)
 
     # Prepare data for the chart
-    dct_score = score_for_athlete(social_account.user.activity_set.all(), social_account.goal_duration,
-                                  challenge.score_factors)
+    activities = social_account.user.activity_set.all()
+    factors = challenge.score_factors
+    dct_score = score_for_athlete(activities, social_account.goal_duration, factors,
+                                  influencer_points_by_date(social_account.user, activities, factors.influencer))
     if not dct_score["dates"]:
         messages.info(request, f"No runs to chart yet in {challenge.title}")
         return redirect('view-activities', challenge_id=challenge_id, strava_id=strava_id)

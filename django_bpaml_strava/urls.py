@@ -4,6 +4,7 @@ from django_bpaml_strava.views import fetch_and_view_activities, save_activity
 from django_bpaml_strava.views import delete_activity
 from django_bpaml_strava.views import fetch_and_save_activities, fetch_and_save_activities_all
 from django_bpaml_strava.views import fetch_and_save_parkruns_all, fetch_and_save_parkruns
+from django_bpaml_strava.views import fetch_parkrun_events
 from django_bpaml_strava.views import delete_activities
 from django_bpaml_strava.views import delete_activities_all
 from django_bpaml_strava.views import leave_challenge, member
@@ -28,6 +29,7 @@ urlpatterns = [
   path('challenge/<int:challenge_id>/save-activities-all', fetch_and_save_activities_all, name='save-activities-all'),
   path('challenge/<int:challenge_id>/save-parkruns/athlete/<int:strava_id>', fetch_and_save_parkruns, name='save-parkruns'),
   path('challenge/<int:challenge_id>/save-parkruns-all', fetch_and_save_parkruns_all, name='save-parkruns-all'),
+  path('challenge/<int:challenge_id>/save-parkrun-events', fetch_parkrun_events, name='save-parkrun-events'),
   path('challenge/<int:challenge_id>/delete-activities/athlete/<int:strava_id>', delete_activities, name='delete-activities'),
   path('challenge/<int:challenge_id>/delete-activities-all', delete_activities_all, name='delete-activities-all'),
   path('challenge/<int:challenge_id>/member-edit/', member, name='challenge-member-edit'),

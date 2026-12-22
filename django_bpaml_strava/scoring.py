@@ -4,7 +4,7 @@ Calculate scores for athletes' activities using the factors for a challenge
 import datetime
 import json
 import statistics
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from itertools import combinations
 from math import isnan
 
@@ -91,7 +91,8 @@ def pace_std_dev(activity: Activity):
 
 
 def score_for_activities(run_activities: list[Activity], volunteer_activities: list[Activity],
-                         goal_duration: datetime.timedelta | None, factors: ScoreFactors) -> dict[str, float]:
+                         goal_duration: datetime.timedelta | None, factors: ScoreFactors,
+                         influencer_points: Mapping[datetime.date, float]) -> dict[str, float]:
     if len(run_activities) == 0:
         return {"total": 0}
 
@@ -143,6 +144,10 @@ def score_for_activities(run_activities: list[Activity], volunteer_activities: l
         goal_bonus = factors.goal_bonus if shortfall == 0 else 0
     dct_score.update({"shortfall": shortfall, "score_shortfall": -shortfall * factors.goal, "score_goal_bonus": goal_bonus})
 
+    # Influencer factor is already included in points
+    points = [influencer_points.get(date, 0) for date in dates]
+    dct_score.update({"num_influencer": sum(p > 0 for p in points), "score_influencer": sum(points)})
+
     # Calculate climb in times with this set
     y_prev = None
     slowdown = 0
@@ -157,11 +162,20 @@ def score_for_activities(run_activities: list[Activity], volunteer_activities: l
 
     days = [(d - dates[0]).days for d in dates]
     dct_score.update({"best_days": days})
-    slope, intercept, r_value, _, _ = stats.linregress(days, durations)
-    if isnan(r_value):
-        r_value = 0
+    if len(days) > 1:
+        reg_result = stats.linregress(days, durations)
+        if isnan(reg_result.rvalue):
+            slope = 0
+            intercept = durations[0]
+            r_value = 0
+        else:
+            slope = reg_result.slope
+            intercept = reg_result.intercept
+            r_value = reg_result.rvalue
+    else:
         slope = 0
-        intercept = durations[0]
+        intercept = 0
+        r_value = 0
     r_squared = r_value ** 2
     dct_score.update({"sandbagging_slope": slope, "score_sandbagging_slope": slope * factors.sandbagging if slope < 0 else 0})
     dct_score.update({"best_fit_intercept": intercept})
@@ -183,12 +197,15 @@ def score_for_activities(run_activities: list[Activity], volunteer_activities: l
 
 
 def score_for_athlete(activities: Iterable[Activity], goal_duration: datetime.timedelta | None,
-                      factors: ScoreFactors) -> dict[str, list[datetime.date|int|float|str] | int | float]:
+                      factors: ScoreFactors, influencer_points: Mapping[datetime.date, float] | None = None
+                      ) -> dict[str, list[datetime.date|int|float|str] | int | float]:
     """
     Score one athlete in one challenge
 
     activities: the athlete's activities in the challenge, in date order
+    influencer_points: points for each date from influencer_points_by_date
     """
+    influencer_points = influencer_points or {}
     # Prepare data for scoring and charting
     run_activities: list[Activity] = []
     volunteer_activities: list[Activity] = []
@@ -220,12 +237,12 @@ def score_for_athlete(activities: Iterable[Activity], goal_duration: datetime.ti
         # Try all combinations of n_points to see which ones
         for indices in combinations(range(len(run_activities)), n_points):
             subset_run_activities = [run_activities[i] for i in indices]
-            dct_score = score_for_activities(subset_run_activities, volunteer_activities, goal_duration, factors)
+            dct_score = score_for_activities(subset_run_activities, volunteer_activities, goal_duration, factors, influencer_points)
             if highest_indices is None or dct_score["total"] > highest_score["total"]:
                 highest_score = dct_score
                 highest_indices = indices
     else:
-        highest_score = score_for_activities(run_activities, volunteer_activities, goal_duration, factors)
+        highest_score = score_for_activities(run_activities, volunteer_activities, goal_duration, factors, influencer_points)
         highest_indices = list(range(len(run_activities)))
     return {
         "dates": dates,

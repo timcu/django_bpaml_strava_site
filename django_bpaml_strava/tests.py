@@ -15,7 +15,8 @@ import requests
 from django_bpaml_strava import views
 from django_bpaml_strava.age_grade import age_grade_percent, duration_for_age_grade, estimate_age
 from django_bpaml_strava.goal import GoalError, calculate_goal_duration, estimate_age_on, goal_age_grade
-from django_bpaml_strava.models import Activity, BASE_TZ, Challenge, User, UserChallenge
+from django_bpaml_strava.models import Activity, BASE_TZ, Challenge, ParkrunEvent, User, UserChallenge
+from django_bpaml_strava.parkrun_events import influencer_points
 from django_bpaml_strava.parkrun_fetcher import parse_age_category
 from django_bpaml_strava.score_factors import ScoreFactors, validate_score_factors
 from django_bpaml_strava.scoring import score_for_athlete
@@ -190,7 +191,8 @@ class ChallengeViewTests(TestCase):
         get.return_value = mock.Mock(content=b"""
             <div class="Results-header"><h1>New Farm parkrun</h1>
                 <span class="format-date">2027-01-16</span><span>#300</span></div>
-            <div id="content"><table class="Volunteers-table"><a href="/parkrunner/7">Ann</a></table></div>""")
+            <table><tr class="Results-table-row" data-position="1" data-runs="0"><td></td></tr></table>
+            <div id="content"><table class="Volunteers-table"><tr><td><a href="/parkrunner/7">Ann</a></td></tr></table></div>""")
         response = self.client.post(reverse("volunteer", args=[self.challenge27.id, 11]),
                                     {"volunteer-location": "New Farm", "volunteer-event": "300"})
         self.assertRedirects(response, reverse("view-activities", args=[self.challenge27.id, 11]))
@@ -544,3 +546,130 @@ class GoalEntryTests(TestCase):
         self.login()
         self.save()
         self.assertEqual(self.goal(), (minutes(23), True))
+
+
+def event_page(results, volunteers=(), number=300, date="2027-01-02"):
+    """results: (parkrunner_id, runs) in order of position"""
+    rows = "".join(f'<tr class="Results-table-row" data-position="{i}" data-runs="{runs}"><td>'
+                   f'<a href="/newfarm/parkrunner/{pk}">x</a></td></tr>' for i, (pk, runs) in enumerate(results, 1))
+    links = "".join(f'<tr><td><a href="/newfarm/parkrunner/{pk}">x</a></td></tr>' for pk in volunteers)
+    return mock.Mock(content=f"""<div class="Results-header"><h1>New Farm parkrun</h1><h3>
+        <span class="format-date">{date}</span><span class="spacer"> | </span><span>#{number}</span></h3></div>
+        <table>{rows}</table><table class="Volunteers-table">{links}</table>""".encode())
+
+
+class InfluencerPointsTests(SimpleTestCase):
+    def points(self, runs, factor=40):
+        """runs: number of runs of finishers in order. None is the athlete being scored"""
+        results = [{"position": i, "parkrunner_id": 7 if r is None else 100 + i, "runs": 500 if r is None else r}
+                   for i, r in enumerate(runs, 1)]
+        return influencer_points(ParkrunEvent(results=results), 7, factor)
+
+    def test_points(self):
+        for runs, expected in (
+                ([None, 1], 40), ([1, None], 40), ([None, 90, 1], 39), ([1, 90, 90, None], 38),
+                ([None, 11], 30), ([None, 90, 11], 29), ([None, 40], 1), ([None, 41], 0), ([None, 300], 0), ([None], 0),
+                ([11, None, 90, 1], 39),  # best of several, not the sum
+                ([None, 0, 1], 39),  # unknown finisher is not a first timer
+                ([None] + [90] * 39 + [1], 1), ([None] + [90] * 40 + [1], 0)):
+            with self.subTest(runs):
+                self.assertEqual(self.points(runs), expected)
+
+    def test_factor(self):
+        self.assertEqual(self.points([None, 1], factor=5), 5)
+        self.assertEqual(self.points([None, 1], factor=0), 0)
+
+    def test_athlete_not_in_results(self):
+        self.assertEqual(influencer_points(ParkrunEvent(results=[{"position": 1, "parkrunner_id": 8, "runs": 1}]), 7, 40), 0)
+
+
+@mock.patch("requests.get")
+class ParkrunEventTests(TestCase):
+    url = "https://www.parkrun.com.au/newfarm/results/300/"
+
+    def setUp(self):
+        self.challenge = ChallengeViewTests.create_challenge(2027, {"influencer": 40})
+        self.ann = PermissionTests.create_athlete("ann", "11", parkrun_id=7, is_superuser=True, is_staff=True)
+        self.bob = PermissionTests.create_athlete("bob", "22", parkrun_id=8)
+        self.vic = PermissionTests.create_athlete("vic", "33", parkrun_id=9)
+        for user in (self.ann, self.bob, self.vic):
+            UserChallenge.objects.create(athlete=user, challenge=self.challenge)
+        for i, user in enumerate((self.ann, self.bob)):
+            Activity.objects.create(athlete=user, activity_id=i, date=datetime.date(2027, 1, 2), location="New Farm",
+                                    parkrun_duration=minutes(25), parkrun_url=self.url)
+        self.client.force_login(self.ann, backend=BACKEND)
+        self.page = event_page([(7, 200), (50, 11), (8, 90), (51, 1)], volunteers=[9])
+
+    def fetch(self):
+        return self.client.get(reverse("save-parkrun-events", args=[self.challenge.id]))
+
+    def scores(self):
+        athletes = self.client.get(reverse("athletes-scores", args=[self.challenge.id])).context["athletes"]
+        return {a.user.username: a.score.get("score_influencer") for a in athletes}
+
+    def test_page_is_fetched_once_for_all_athletes(self, get):
+        get.return_value = self.page
+        with self.assertLogs("django_bpaml_strava.parkrun_events", "INFO") as logs:
+            self.fetch()
+            self.fetch()
+        self.assertEqual([line.split(" http")[0] for line in logs.output],
+                         ["INFO:django_bpaml_strava.parkrun_events:Parkrun event from internet",
+                          "INFO:django_bpaml_strava.parkrun_events:Parkrun event saved in cache",
+                          "INFO:django_bpaml_strava.parkrun_events:Parkrun event from cache"])
+        self.client.post(reverse("volunteer", args=[self.challenge.id, 33]),
+                         {"volunteer-location": "New Farm", "volunteer-event": "300"})
+        self.assertEqual([c.args[0] for c in get.call_args_list], [self.url])
+        volunteer = Activity.objects.get(volunteer_event=300)
+        self.assertEqual((volunteer.athlete, volunteer.location), (self.vic, "New Farm"))
+        self.assertEqual(self.scores(), {"ann": 38, "bob": 40, "vic": None})
+        self.assertEqual(self.client.get(reverse("view-athlete-chart", args=[self.challenge.id, 11])).status_code, 200)
+
+    def test_latest_results_are_cached_with_event_number(self, get):
+        get.return_value = self.page
+        for _ in range(2):
+            self.client.post(reverse("volunteer", args=[self.challenge.id, 33]), {"volunteer-location": "New Farm"})
+        self.assertEqual(ParkrunEvent.objects.get().url, self.url)
+
+    def test_only_superuser_can_fetch(self, get):
+        self.client.force_login(self.bob, backend=BACKEND)
+        self.fetch()
+        get.assert_not_called()
+
+    def test_unavailable_or_empty_page_is_not_cached(self, get):
+        get.side_effect = requests.exceptions.Timeout
+        self.assertEqual(self.fetch().status_code, 302)
+        get.side_effect = None
+        get.return_value = event_page([])
+        with self.assertLogs("django_bpaml_strava.views", "WARNING"):
+            self.fetch()
+        self.assertFalse(ParkrunEvent.objects.exists())
+
+    def admin_action(self, action, **data):
+        self.client.post(reverse("admin:django_bpaml_strava_parkrunevent_changelist"),
+                         {"action": action, "_selected_action": [ParkrunEvent.objects.get().pk]} | data)
+
+    def test_refresh_keeps_original_runs(self, get):
+        get.return_value = self.page
+        self.fetch()
+        # 51 has now done 5 more parkruns, and 52 has been added to the results
+        get.return_value = event_page([(7, 201), (52, 3), (50, 12), (8, 91), (51, 6)], volunteers=[9])
+        self.admin_action("refresh")
+        self.assertEqual([r["runs"] for r in ParkrunEvent.objects.get().results], [200, 3, 11, 90, 1])
+        self.assertEqual(self.scores()["ann"], 38)
+
+    def test_deleted_event_is_fetched_again(self, get):
+        get.return_value = self.page
+        self.fetch()
+        self.admin_action("delete_selected", post="yes")
+        self.assertFalse(ParkrunEvent.objects.exists())
+        self.fetch()
+        self.assertEqual(get.call_count, 2)
+
+    def test_parkrun_results_save_event_url(self, get):
+        Activity.objects.all().delete()
+        get.return_value = mock.Mock(content=f"""<table><caption>All  Results</caption><tbody><tr>
+            <td><a href="https://www.parkrun.com.au/newfarm/results/">New Farm</a></td>
+            <td><a href="{self.url}">02/01/2027</a></td><td><a href="{self.url}">300</a></td><td>1</td><td>24:00</td>
+            <td>60.00%</td><td></td></tr></tbody></table>""".encode())
+        self.client.get(reverse("save-parkruns", args=[self.challenge.id, 11]))
+        self.assertEqual(Activity.objects.get().parkrun_url, self.url)

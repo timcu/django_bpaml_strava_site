@@ -16,6 +16,7 @@
         <th>Locations</th>
         <th>Negative splits</th>
         <th>Deviant splits</th>
+        <th>Influencer</th>
         <th>action</th>
     </tr>
     {% for athlete in athletes %}
@@ -31,6 +32,7 @@
             <td>{{athlete.score.num_location}}</td>
             <td>{{athlete.score.num_negative_split}}</td>
             <td>{{athlete.score.sum_deviant|floatformat:1}}</td>
+            <td>{{athlete.score.num_influencer}}</td>
             <td>
                 <a href="{% url 'view-activities' challenge.id athlete.uid %}">view activities</a>
                 <a href="{% url 'view-athlete-chart' challenge.id athlete.uid %}">chart</a>
@@ -52,6 +54,7 @@
         <th>Locations</th>
         <th>Negative splits</th>
         <th>Deviant splits</th>
+        <th>Influencer</th>
         <th>Total</th>
         <th>Place</th>
     </tr>
@@ -68,6 +71,7 @@
             <td>{{athlete.score.score_num_location}}</td>
             <td>{{athlete.score.score_num_negative_split}}</td>
             <td>{{athlete.score.score_deviant|floatformat:1}}</td>
+            <td>{{athlete.score.score_influencer|floatformat:"-1"}}</td>
             <td>{{athlete.score.total|floatformat:1}}</td>
             <td>{{athlete.score.place}}</td>
         </tr>

@@ -41,7 +41,8 @@ class ScoreFactors:
     goal_bonus: float = _factor("bonus for reaching goal time", recommended=30)
     # Default is not 0 because a challenge which counts no runs can't be scored
     maximum_runs: int = _factor("maximum number of runs to be counted in score", recommended=8, default=8)
-    influencer: float = _factor("bonus if position in parkrun is closer to a first timer or newbie", recommended=1)
+    influencer: float = _factor("points in each run for finishing next to a first timer. One less for each place further away, "
+                                "and for each parkrun the other runner has already done", recommended=15)
 
     @classmethod
     def recommended(cls) -> Self:

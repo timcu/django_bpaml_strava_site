@@ -12,6 +12,10 @@ from django_bpaml_strava.models import Challenge
 
 logger = logging.getLogger(__name__)
 
+# Page for one location on one day in any country
+EVENT_URL_PATTERN = re.compile(r"^https://www\.parkrun\.[a-z.]+/[a-z0-9-]+/results/\d+/$")
+PARKRUNNER_PATTERN = re.compile(r"/parkrunner/(\d+)")
+
 # Headers required by parkrun to validate source
 HEADERS_PARKRUN = {
     'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
@@ -88,7 +92,9 @@ def parse_parkruns(request, soup) -> list[dict]:
         # Event, Run Date, Run Number, Pos, Time, AgeGrade, PB?
         texts = [td.get_text().strip() for td in tr.find_all("td")]
         age_grade = re.fullmatch(r"(\d+(?:\.\d+)?)\s*%", texts[5]) if len(texts) > 5 else None
+        event_link = tr.find("a", href=EVENT_URL_PATTERN)
         parkruns.append({"location": texts[0],
+                         "url": event_link["href"] if event_link else "",
                          "date": datetime.datetime.strptime(texts[1], "%d/%m/%Y").date(),
                          "parkrun_duration": parse_duration(texts[4]),
                          "age_grade": float(age_grade[1]) if age_grade else None})
@@ -123,17 +129,22 @@ def fetch_all_parkruns_for_parkrunner(request, social_account, challenge: Challe
     return dct_parkruns_by_date
 
 
-def fetch_parkrun_at_location(request, location: str, event_number: str):
-    """Fetch parkrun results page for a single location on single day
+def parkrun_event_url(location: str, event_number: str) -> str:
+    """
+    Results page for a single Australian location on single day
 
     event_number: parkrun's number for that day at location, or "latestresults"
     """
     # Convert to lower case and remove all characters which are not letter of the alphabet
     location = re.sub(r'[^a-z]', '', location.lower())
-    url = f"https://www.parkrun.com.au/{location}/results/{event_number}/"
-    logger.info(f"Volunteer {location=} {event_number=} {url=}")
-    response = requests.get(url, headers=HEADERS_PARKRUN, timeout=10)
+    return f"https://www.parkrun.com.au/{location}/results/{event_number}/"
+
+
+def fetch_parkrun_event_page(request, url: str):
+    """Fetch parkrun results page for a single location on single day"""
+    logger.info(f"Fetch {url=}")
     try:
+        response = requests.get(url, headers=HEADERS_PARKRUN, timeout=10)
         # fetch HTML from parkrun or raise timeout exception if no response
         response.raise_for_status()
         soup = BeautifulSoup(response.content, 'lxml')
@@ -160,3 +171,28 @@ def fetch_parkrun_at_location(request, location: str, event_number: str):
         messages.error(request, "An unexpected error occurred. Please try again.")
         raise
     return soup
+
+
+def parse_parkrunner_id(tag) -> int | None:
+    """Parkrun id from the first link to a parkrunner"""
+    link = tag.find("a", href=PARKRUNNER_PATTERN)
+    return int(PARKRUNNER_PATTERN.search(link["href"])[1]) if link else None
+
+
+def parse_parkrun_event(soup) -> dict:
+    """Fields of ParkrunEvent, except for the url, from a parkrun results page"""
+    header = soup.find("div", {"class": "Results-header"})
+    rows = soup.find_all("tr", {"class": "Results-table-row"})
+    if header is None or not rows:
+        raise ValueError("No parkrun results found in html")
+    volunteers = soup.find("table", {"class": "Volunteers-table"})
+    volunteer_links = volunteers.find_all("a", href=PARKRUNNER_PATTERN) if volunteers else []
+    return {
+        "location": header.find("h1").get_text().strip().replace(" parkrun", ""),
+        "date": datetime.date.fromisoformat(header.find("span", {"class": "format-date"}).get_text().strip()),
+        "event_number": int(header.find("span", string=re.compile(r"^\s*#\d+\s*$")).get_text().strip(" \n#")),
+        # Finishers without a barcode have 0 runs
+        "results": [{"position": int(tr["data-position"]), "parkrunner_id": parse_parkrunner_id(tr),
+                     "runs": int(tr.get("data-runs") or 0)} for tr in rows],
+        "volunteer_ids": sorted({int(PARKRUNNER_PATTERN.search(a["href"])[1]) for a in volunteer_links}),
+    }

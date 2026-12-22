@@ -8,3 +8,5 @@ django_bpaml_strava/_version.py
 /dist/
 /django_bpaml_strava.egg-info/
 __pycache__/
+# saved parkrun pages contain people's names
+/sample-data/

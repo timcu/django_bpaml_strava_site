@@ -39,6 +39,7 @@ class Activity(models.Model):
     strava_duration = models.DurationField(default=None, null=True, blank=True)
     distance = models.FloatField(default=0, null=True, blank=True)  # metres
     polyline = models.CharField(max_length=4000)
+    parkrun_url = models.URLField("Parkrun results page for this location and day", max_length=200, blank=True, default="")
     volunteer_event = models.BigIntegerField("Event number volunteered at that parkrun location", null=True, blank=True)
     device_name = models.CharField(max_length=200, null=True, blank=True)
     strava_json = models.TextField(null=True, blank=True)
@@ -56,6 +57,29 @@ class Activity(models.Model):
             return self.strava_duration
         else:
             return None
+
+
+class ParkrunEvent(models.Model):
+    """
+    Cached results page of one parkrun location on one day, used for finding volunteers and scoring influencers
+
+    Parkrun shows the total runs of each finisher on the day the page is fetched, not on the day of the parkrun. So pages
+    should be fetched soon after the parkrun, and if fetched again the original totals need to be kept.
+    Only stores what is needed for scoring, so no names of people who are not in the challenge.
+    """
+    url = models.URLField(max_length=200, unique=True)
+    location = models.CharField(max_length=200)
+    event_number = models.IntegerField()
+    date = models.DateField()
+    results = models.JSONField("finishers, each with position, parkrunner_id and runs", default=list)
+    volunteer_ids = models.JSONField("parkrun ids of volunteers", default=list, blank=True)
+    fetched_time = models.DateTimeField("time in UTC when fetched from parkrun", default=timezone.now)
+
+    class Meta:
+        ordering = ["-date", "location"]
+
+    def __str__(self):
+        return f"{self.location} #{self.event_number} on {self.date:%d %b %Y}"
 
 
 class Challenge(models.Model):
