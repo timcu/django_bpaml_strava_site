@@ -169,6 +169,10 @@ LOGGING = {
         "handlers": ["console"],
         "level": "INFO",
     },
+    "loggers": {
+        # Influencer points for each parkrun
+        "django_bpaml_strava.parkrun_events": {"level": "DEBUG" if DEBUG else "INFO"},
+    },
 }
 
 DATE_FORMAT = 'D d M Y'

@@ -77,11 +77,19 @@ def influencer_points(event: ParkrunEvent, parkrun_id: int, factor: float) -> fl
     """
     position = next((r["position"] for r in event.results if r["parkrunner_id"] == parkrun_id), None)
     if position is None:
+        logger.debug(f"Influencer {parkrun_id=} {event.url}: not in results so 0 points")
         return 0
     # Finishers with 0 runs are unknown so they can't be counted, but they still take up a place
-    points = (factor - (abs(r["position"] - position) - 1) - (r["runs"] - 1)
-              for r in event.results if r["position"] != position and r["runs"] > 0)
-    return max(0, max(points, default=0))
+    candidates = [(factor - (abs(r["position"] - position) - 1) - (r["runs"] - 1), r)
+                  for r in event.results if r["position"] != position and r["runs"] > 0]
+    points, best = max(candidates, key=lambda c: c[0], default=(0, None))
+    points = max(0, points)
+    if best is None or points == 0:
+        logger.debug(f"Influencer {parkrun_id=} {event.url}: position {position}, no one near enough so 0 points")
+    else:
+        logger.debug(f"Influencer {parkrun_id=} {event.url}: position {position}, {points:g} points from position "
+                     f"{best['position']} with {best['runs']} parkruns")
+    return points
 
 
 def influencer_points_by_date(user: User, activities: Iterable[Activity], factor: float) -> dict[datetime.date, float]:

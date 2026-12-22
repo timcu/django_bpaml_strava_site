@@ -579,6 +579,13 @@ class InfluencerPointsTests(SimpleTestCase):
         self.assertEqual(self.points([None, 1], factor=5), 5)
         self.assertEqual(self.points([None, 1], factor=0), 0)
 
+    def test_points_are_logged(self):
+        with self.assertLogs("django_bpaml_strava.parkrun_events", "DEBUG") as logs:
+            self.points([None, 90, 11])
+            self.points([None, 300])
+        self.assertIn("position 1, 29 points from position 3 with 11 parkruns", logs.output[0])
+        self.assertIn("position 1, no one near enough so 0 points", logs.output[1])
+
     def test_athlete_not_in_results(self):
         self.assertEqual(influencer_points(ParkrunEvent(results=[{"position": 1, "parkrunner_id": 8, "runs": 1}]), 7, 40), 0)
 
