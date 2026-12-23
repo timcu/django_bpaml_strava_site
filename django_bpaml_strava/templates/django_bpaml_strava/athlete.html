@@ -20,7 +20,20 @@
         <td>Goal time:</td>
         <td>{{ athlete.goal_duration|default_if_none:'' }}</td>
     </tr>
+    <tr>
+        <td>Challenge:</td>
+        <td>{% if not user_challenge %}Not entered{% elif user_challenge.cancel_time %}Left {{ user_challenge.cancel_time|localtime|date:"D d M Y" }}{% else %}Entered{% endif %}</td>
+    </tr>
 </table>
+{% if is_administrator and user_challenge and not user_challenge.cancel_time %}
+<form action="{% url 'athlete-leave-challenge' challenge.id athlete.uid %}" method="post">
+    {% csrf_token %}
+    <p title="administrators only">
+        <input type="submit" value="Leave challenge">
+        {{ athlete.user.first_name }} will no longer be scored or listed in {{ challenge.title }}. Activities and goal are kept. They can enter again by saving their member details.
+    </p>
+</form>
+{% endif %}
 <h2>Saved activities</h2>
 <table>
     <tr>

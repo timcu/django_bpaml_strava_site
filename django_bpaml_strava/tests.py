@@ -354,6 +354,33 @@ class ChallengeEntryTests(TestCase):
         self.client.post(reverse("challenge-member-edit", args=[self.current.id]), {"goal-minutes": "24", "goal-seconds": ""})
         self.assertEqual(self.listed(), 1)
 
+    def test_administrator_makes_athlete_leave(self):
+        UserChallenge.objects.create(athlete=self.user, challenge=self.current)
+        leave_url = reverse("athlete-leave-challenge", args=[self.current.id, 11])
+        activities_url = reverse("view-activities", args=[self.current.id, 11])
+        other = PermissionTests.create_athlete("b", "22")
+        self.client.force_login(other, backend=BACKEND)
+        self.assertNotContains(self.client.get(activities_url), leave_url)
+        self.assertEqual(self.client.post(leave_url).status_code, 403)
+        self.login()  # athletes leave from their member details page instead
+        self.assertNotContains(self.client.get(activities_url), leave_url)
+        self.assertEqual(self.client.post(leave_url).status_code, 403)
+        self.assertEqual(self.entered(), {"Current", "Future"})
+        listed = self.listed()
+        for admin in (dict(is_staff=True), dict(is_superuser=True)):
+            with self.subTest(**admin), transaction.atomic():
+                user = User.objects.create(username="admin", email="admin@example.com", **admin)
+                self.client.force_login(user, backend=BACKEND)
+                self.assertContains(self.client.get(activities_url), leave_url)
+                self.assertEqual(self.client.get(leave_url).status_code, 405)
+                self.assertRedirects(self.client.post(leave_url), activities_url)
+                self.assertEqual(self.entered(), {"Future"})
+                self.assertEqual(self.listed(), listed - 1)
+                response = self.client.get(activities_url)
+                self.assertNotContains(response, leave_url)
+                self.assertContains(response, "Left ")
+                transaction.set_rollback(True)
+
     def test_previous_goal_is_suggested(self):
         UserChallenge.objects.create(athlete=self.user, challenge=self.past, goal_duration=datetime.timedelta(minutes=23))
         self.login()

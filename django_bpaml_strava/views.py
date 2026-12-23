@@ -32,9 +32,13 @@ from django_bpaml_strava.strava_token import fetch_strava_token
 logger = logging.getLogger(__name__)
 
 
+def is_administrator(user) -> bool:
+    return user.is_staff or user.is_superuser
+
+
 def can_change_athlete(user, social_account: SocialAccount) -> bool:
     """Athletes can change their own activities. Administrators can change anyone's"""
-    return user.is_staff or user.is_superuser or user == social_account.user
+    return is_administrator(user) or user == social_account.user
 
 
 def athlete_or_admin_required(view):
@@ -180,8 +184,11 @@ def view_activities(request, challenge_id, strava_id):
     challenge = get_object_or_404(Challenge, pk=challenge_id)
     # Get the stored, and possibly refreshed, access token for this athlete
     social_account = social_account_with_sorted_activities(strava_id, challenge)
+    user_challenge = UserChallenge.objects.filter(athlete=social_account.user, challenge=challenge).first()
     context = {'challenge': challenge, 'athlete': social_account,
-               'can_change': can_change_athlete(request.user, social_account)}
+               'can_change': can_change_athlete(request.user, social_account),
+               'is_administrator': is_administrator(request.user),
+               'user_challenge': user_challenge}
     return render(request, 'django_bpaml_strava/athlete.html', context)
 
 
@@ -597,6 +604,24 @@ def leave_challenge(request, challenge_id):
     if updated:
         messages.info(request, f"You have left {challenge.title}")
     return redirect("index", challenge_id=challenge_id)
+
+
+@login_required
+@require_POST
+def athlete_leave_challenge(request, challenge_id, strava_id):
+    """Administrator takes an athlete out of the challenge. Activities and goal are kept in case they enter again"""
+    if not is_administrator(request.user):
+        raise PermissionDenied("Only administrators can make other athletes leave a challenge")
+    challenge = get_object_or_404(Challenge, pk=challenge_id)
+    social_account = get_object_or_404(SocialAccount.objects.select_related("user"), uid=strava_id, provider="strava")
+    updated = UserChallenge.objects.filter(
+        athlete=social_account.user, challenge=challenge, cancel_time__isnull=True
+    ).update(cancel_time=timezone.now())
+    if updated:
+        user = social_account.user
+        logger.info(f"{request.user} made {user.pk=} {user} leave {challenge}")
+        messages.info(request, f"{user.first_name} {user.last_name} has left {challenge.title}")
+    return redirect("view-activities", challenge_id=challenge_id, strava_id=strava_id)
 
 
 @athlete_or_admin_required
