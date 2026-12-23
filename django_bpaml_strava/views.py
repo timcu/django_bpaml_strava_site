@@ -809,10 +809,11 @@ def view_athlete_activity_map(request, challenge_id, strava_id, activity_id):
             min_lon = min(decoded_coords, key=lambda x: x[1])[1]
             map_center = (max_lat + min_lat) / 2, (max_lon + min_lon) / 2
 
+            # OpenStreetMap refuses tiles (403) without a Referer. Django's default Referrer-Policy "same-origin"
+            # sends none to other sites, so allow the tiles to be sent this site's origin, but not the page path
             m = folium.Map(location=[map_center[0], map_center[1]],
-                           width=1200, height=600,
-                           zoom_start=15, tiles="OpenStreetMap"
-                           )
+                           width=1200, height=600, zoom_start=15,
+                           tiles=folium.TileLayer("OpenStreetMap", referrerPolicy="strict-origin-when-cross-origin"))
             # Add the polyline to the map
             folium.PolyLine(decoded_coords, color="blue", weight=2.5, opacity=1).add_to(m)
 

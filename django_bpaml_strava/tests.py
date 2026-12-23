@@ -137,6 +137,13 @@ class ChallengeViewTests(TestCase):
             with self.subTest(name):
                 self.assertContains(self.get(name, self.challenge27, *args), "Challenge 2027")
 
+    def test_map_sends_referrer_to_openstreetmap(self):
+        Activity.objects.filter(activity_id=4).update(polyline="_p~iF~ps|U_ulLnnqC")
+        response = self.get("view-activity-map", self.challenge27, 11, 4)
+        self.assertContains(response, "https://tile.openstreetmap.org/")
+        self.assertContains(response, '"referrerPolicy": "strict-origin-when-cross-origin"')
+        self.assertContains(response, "L.tileLayer(", count=1)
+
     def test_unknown_challenge(self):
         self.assertEqual(self.client.get(reverse("index", args=[999])).status_code, 404)
 
