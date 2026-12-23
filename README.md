@@ -618,3 +618,20 @@ def view_activities(request, strava_id):
 ```
 
 Now try logging in using strava or django and see how it creates a new account
+
+## Deploying a new version
+
+Build the wheel, which is written to `dist/`:
+
+```bash
+python -m build
+```
+
+On the server, install the wheel and upgrade the third party libraries. `--upgrade-strategy eager` also upgrades the
+libraries that the third party libraries depend on (such as urllib3 and certifi), which pip otherwise leaves alone if
+the installed versions are still compatible:
+
+```bash
+pip install --upgrade --upgrade-strategy eager django_bpaml_strava-<version>-py3-none-any.whl
+python manage.py migrate
+```
