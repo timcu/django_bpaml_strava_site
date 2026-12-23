@@ -6,37 +6,35 @@ authors = [
 ]
 description = "A Django app to accept registrations for upcoming events using Google login"
 readme = "README.md"
-license = { file = "LICENSE" }
-requires-python = ">= 3.10"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">= 3.12"
 keywords = ["bpaml", "strava", "oauth", "django", "beginners' python"]
 dependencies = [
-    "Django ~= 6.0.1",
-    "django-allauth[socialaccount] ~= 65.13.1",
-    "beautifulsoup4 ~= 4.14.3",
-    "lxml ~= 6.0.2",
-    "requests ~= 2.32.5",
-    "gunicorn ~= 23.0.0",
-    "psycopg ~= 3.3.2",
-    "plotly ~= 6.5.2",
-    "scipy ~= 1.17.0",
-    "folium ~= 0.20.0",
-    "polyline ~= 2.0.4",
+    "Django ~= 6.1.4",
+    "django-allauth[socialaccount] ~= 65.23.3",
+    "beautifulsoup4 ~= 4.15.0",
+    "lxml ~= 6.2.1",
+    "requests ~= 2.34.2",
+    "gunicorn ~= 27.0.1",
+    "psycopg ~= 3.3.10",
+    "plotly ~= 7.2.0",
+    "scipy ~= 1.18.1",
+    "folium ~= 1.0.0",
+    "polyline ~= 2.0.5",
 ]
 
 classifiers =[
     "Development Status :: 4 - Beta",
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.10",
-    "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
     "Programming Language :: Python :: 3.14",
     "Programming Language :: Python :: Implementation :: CPython",
-    "License :: OSI Approved :: MIT License",
     "Operating System :: OS Independent",
     "Environment :: Web Environment",
     "Framework :: Django",
-    "Framework :: Django :: 6.0.1",
+    "Framework :: Django :: 6.1",
     "Intended Audience :: Developers",
     "Natural Language :: English",
     "Topic :: Internet :: WWW/HTTP",
@@ -48,11 +46,11 @@ homepage = "https://strava.pythonator.com/bpaml-strava/"
 repository = "https://github.com/timcu/django_bpaml_strava_site"
 
 [build-system]
-requires = ['setuptools>=80.9.0', "wheel>=0.45.1", "setuptools-scm[toml]>=9.2.2"]
+requires = ['setuptools>=84.2.1', "wheel>=0.48.0", "setuptools-scm[toml]>=10.3.4"]
 build-backend = 'setuptools.build_meta'
 
 [tool.setuptools_scm]
 version_file = "django_bpaml_strava/_version.py"
 
 [tool.setuptools.packages.find]
-include = ["django_bpaml_strava"]
+include = ["django_bpaml_strava*"]
