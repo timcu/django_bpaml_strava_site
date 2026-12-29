@@ -64,6 +64,35 @@
 </form>
 
 {% endif %}
+<h2>Challenge Rules</h2>
+<h3>In brief</h3>
+<p>Do 1 volunteer and {{score_factors.maximum_runs}} parkruns from {{challenge.first_parkrun_date}} to {{challenge.last_parkrun_date}} with each parkrun getting faster than the previous. Remember to scan your barcode at the end of each parkrun so your name comes up in the results.</p>
+<p>To enter, log in to <a href="https://betty.pythonator.com/betty/">https://betty.pythonator.com/betty</a> using your strava account, and update your details to provide your parkrun id.</p>
+<p>There are other rules, but they only apply if you identify with the following categories.</p>
+<h3>Bare minimalist</h3>
+<p>Just have fun, nothing more to do.</p>
+<h3>Strava strider</h3>
+<p>For those who believe, if it is not on Strava, it didn't happen</p>
+<p>Start your Strava as you cross the start line, and stop it as you cross the finish line. This can give you a better time than parkrun because you have a later start time. Pythonator will use the better of your parkrun time or your strava time. Pythonator will also look at your running style and could give you extra points for negative splits and consistent running speed. (see Obsessive Gamer below).</p>
+<h3>Explorer Volunteer</h3>
+<p>If you like to volunteer at an event where no-one from the challenge is running, then you will need to claim your volunteer manually. Go to your
+    {% if athlete.is_authenticated %}
+        <a href="{% url 'view-activities' challenge.id athlete.uid %}">view activities</a>
+        page and click on the link
+        {% if athlete.user.parkrun_id %}
+            <a href="{% url 'volunteer' challenge.id athlete.uid %}" title="from Parkrun for this athlete">claim parkrun volunteer</a>
+        {% else %}
+            [claim parkrun volunteer]
+        {% endif %}
+    {% else %}
+        [view activities] page and click on the link [claim parkrun volunteer]
+    {% endif %}
+</p>
+<h3>Obsessive Gamer</h3>
+<p>If you are obsessive about all the factors used to calculate your score then study the following:</p>
+<ul>
+
+</ul>
 {% endblock %}
 {% block nav-breadcrumbs %}
 <nav aria-label="Breadcrumbs">

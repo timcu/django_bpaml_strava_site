@@ -22,6 +22,7 @@ import polyline
 import plotly.graph_objects as go
 from requests import HTTPError
 
+from django_bpaml_strava import score_factors
 from django_bpaml_strava.goal import update_goals
 from django_bpaml_strava.models import Activity, Challenge, UserChallenge
 from django_bpaml_strava.parkrun_events import get_parkrun_event, influencer_points_by_date, save_volunteer
@@ -104,7 +105,7 @@ def index_page(request, challenge_id):
                 if fastest is None or a.strava_duration < fastest:
                    fastest = a.strava_duration
         sa.fastest = fastest
-    context = {'challenge': challenge, 'athletes': list_social_accounts}
+    context = {'challenge': challenge, 'athletes': list_social_accounts, 'score_factors': challenge.score_factors}
     return render(request, 'django_bpaml_strava/athletes.html', context)
 
 
