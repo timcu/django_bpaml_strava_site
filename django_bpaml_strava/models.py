@@ -8,6 +8,7 @@ from django.utils import timezone
 from django_bpaml_strava.score_factors import ScoreFactors, recommended_score_factors, validate_score_factors
 
 BASE_TZ = zoneinfo.ZoneInfo("Australia/Brisbane")
+SATURDAY = 5  # datetime.date.weekday() value for Saturday
 
 
 class User(AbstractUser):
@@ -111,6 +112,18 @@ class Challenge(models.Model):
     def last_date(self) -> datetime.date | None:
         """Last day of challenge. None if challenge has no end. A challenge which ends at midnight does not include the next day"""
         return self.latest_time and (self.latest_time - datetime.timedelta(microseconds=1)).astimezone(BASE_TZ).date()
+
+    @property
+    def first_parkrun_date(self) -> datetime.date | None:
+        """First Saturday in Brisbane on or after earliest_time. None if challenge has no start"""
+        first_date = self.first_date
+        return first_date and first_date + datetime.timedelta(days=(SATURDAY - first_date.weekday()) % 7)
+
+    @property
+    def last_parkrun_date(self) -> datetime.date | None:
+        """Last Saturday in Brisbane on or before latest_time. None if challenge has no end"""
+        last_date = self.last_date
+        return last_date and last_date - datetime.timedelta(days=(last_date.weekday() - SATURDAY) % 7)
 
     @staticmethod
     def open_filter() -> models.Q:

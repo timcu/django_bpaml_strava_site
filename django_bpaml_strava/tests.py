@@ -85,6 +85,43 @@ class ChallengeDatesTests(SimpleTestCase):
     def test_open_ended(self):
         self.assertTrue(Challenge().includes_date(datetime.date(1999, 1, 1)))
 
+    def test_parkrun_dates_move_to_saturdays_inside_challenge(self):
+        # Friday 1 January to midnight at the end of Wednesday 31 March
+        challenge = Challenge(earliest_time=brisbane(2027, 1, 1), latest_time=brisbane(2027, 4, 1))
+        self.assertEqual(challenge.first_parkrun_date, datetime.date(2027, 1, 2))
+        self.assertEqual(challenge.last_parkrun_date, datetime.date(2027, 3, 27))
+
+    def test_parkrun_dates_on_saturdays_are_kept(self):
+        # Saturday 2 January after parkrun starts to midnight at the end of Saturday 3 April
+        challenge = Challenge(earliest_time=brisbane(2027, 1, 2, 10), latest_time=brisbane(2027, 4, 4))
+        self.assertEqual(challenge.first_parkrun_date, datetime.date(2027, 1, 2))
+        self.assertEqual(challenge.last_parkrun_date, datetime.date(2027, 4, 3))
+
+    def test_last_parkrun_date_excludes_saturday_when_challenge_ends_at_its_start(self):
+        challenge = Challenge(earliest_time=brisbane(2027, 1, 1), latest_time=brisbane(2027, 4, 3))
+        self.assertEqual(challenge.last_parkrun_date, datetime.date(2027, 3, 27))
+
+    def test_parkrun_dates_use_brisbane_date_not_utc_date(self):
+        utc = datetime.timezone.utc
+        # Saturday 2 January 15:00 UTC is Sunday 3 January in Brisbane,
+        # Friday 8 January 15:00 UTC is Saturday 9 January in Brisbane
+        challenge = Challenge(earliest_time=datetime.datetime(2027, 1, 2, 15, tzinfo=utc),
+                              latest_time=datetime.datetime(2027, 1, 8, 15, tzinfo=utc))
+        self.assertEqual(challenge.first_parkrun_date, datetime.date(2027, 1, 9))
+        self.assertEqual(challenge.last_parkrun_date, datetime.date(2027, 1, 9))
+
+    def test_parkrun_dates_without_saturday_in_challenge(self):
+        # Sunday 3 January to midnight at the end of Friday 8 January
+        challenge = Challenge(earliest_time=brisbane(2027, 1, 3), latest_time=brisbane(2027, 1, 9))
+        self.assertEqual(challenge.first_parkrun_date, datetime.date(2027, 1, 9))
+        self.assertEqual(challenge.last_parkrun_date, datetime.date(2027, 1, 2))
+        self.assertGreater(challenge.first_parkrun_date, challenge.last_parkrun_date)
+
+    def test_parkrun_dates_open_ended(self):
+        challenge = Challenge()
+        self.assertIsNone(challenge.first_parkrun_date)
+        self.assertIsNone(challenge.last_parkrun_date)
+
 
 class ChallengeViewTests(TestCase):
     def setUp(self):
