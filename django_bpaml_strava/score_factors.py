@@ -34,7 +34,7 @@ class ScoreFactors:
     volunteer: float = _factor("score in points for completing at least one volunteer", recommended=50)
     sandbagging: float = _factor("penalty points (per minute/day) multiplied by slope of line (minutes/day) charting parkrun time vs parkrun date to detect if sandbagging at beginning of competition", recommended=100)
     straight: float = _factor("bonus points if plotted parkrun times vs parkrun date are in a straight line by multiplying against correlation coefficient", recommended=15)
-    deviant: float = _factor("penalty points per standard deviation if standard deviation of 1km splits is high which indicates runner is artificially altering there time by slowing down significantly when approaching finish line. Needs Strava. Total points for factors needing Strava cannot be negative", recommended=0.2)
+    deviant: float = _factor("penalty points per standard deviation if standard deviation of 1km splits is high which indicates runner is artificially altering their time by slowing down significantly when approaching finish line. Needs Strava. Total points for factors needing Strava cannot be negative", recommended=0.2)
     strava: float = _factor("unused", recommended=0)
     location: float = _factor("bonus points per location for visiting more locations during scored runs and all volunteers", recommended=5)
     negative_split: float = _factor("bonus points per negative split for 1km negative splits in each run. Needs Strava", recommended=3)

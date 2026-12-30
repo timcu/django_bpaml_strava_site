@@ -16,7 +16,7 @@
             <td><a href="{% url 'athletes-scores' challenge.id %}" title="from Strava and Parkrun">results</a></td>
         </tr>
     {% empty %}
-        <tr><td colspan="3">No challenges yet</td></tr>
+        <tr><td colspan="4">No challenges yet</td></tr>
     {% endfor %}
 </table>
 {% endblock %}
