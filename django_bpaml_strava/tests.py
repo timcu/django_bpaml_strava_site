@@ -32,6 +32,22 @@ class ScoreFactorsTests(SimpleTestCase):
         self.assertEqual(factors.volunteer, 0)
         self.assertEqual(factors.maximum_runs, 8)
 
+    def test_specified_score_factors_leaves_out_defaults(self):
+        challenge = Challenge(score_factors_json={"volunteer": 40, "run": 7})
+        self.assertEqual(challenge.specified_score_factors, [
+            ("run", 7, ScoreFactors.help_texts()["run"]),
+            ("volunteer", 40, ScoreFactors.help_texts()["volunteer"]),
+        ])
+
+    def test_specified_score_factors_leaves_out_unknown(self):
+        with self.assertLogs("django_bpaml_strava.score_factors", "WARNING"):
+            specified = Challenge(score_factors_json={"retired": 5, "run": 7}).specified_score_factors
+        self.assertEqual([name for name, _, _ in specified], ["run"])
+
+    def test_specified_score_factors_for_new_challenge_lists_all(self):
+        specified = Challenge().specified_score_factors
+        self.assertEqual([name for name, _, _ in specified], list(ScoreFactors.help_texts()))
+
     def test_unknown_factor_is_ignored_when_reading(self):
         with self.assertLogs("django_bpaml_strava.score_factors", "WARNING"):
             self.assertEqual(ScoreFactors.from_dict({"retired": 5, "run": 7}), ScoreFactors(run=7))

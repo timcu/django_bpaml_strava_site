@@ -104,6 +104,11 @@ class Challenge(models.Model):
         return ScoreFactors.from_dict(self.score_factors_json)
 
     @property
+    def specified_score_factors(self) -> list[tuple[str, float, str]]:
+        """(name, value, help_text) for each factor specified in this challenge, leaving out those using defaults"""
+        return self.score_factors.with_help_texts(self.score_factors_json.keys())
+
+    @property
     def first_date(self) -> datetime.date | None:
         """First day of challenge. None if challenge has no start"""
         return self.earliest_time and self.earliest_time.astimezone(BASE_TZ).date()
