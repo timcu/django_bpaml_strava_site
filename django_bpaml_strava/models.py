@@ -130,6 +130,12 @@ class Challenge(models.Model):
         last_date = self.last_date
         return last_date and last_date - datetime.timedelta(days=(last_date.weekday() - SATURDAY) % 7)
 
+    @property
+    def presentation_date(self) -> datetime.date | None:
+        """One week after last_parkrun_date. None if challenge has no end"""
+        last_parkrun_date = self.last_parkrun_date
+        return last_parkrun_date and last_parkrun_date + datetime.timedelta(days=7)
+
     @staticmethod
     def open_filter() -> models.Q:
         """Select current and future challenges"""
