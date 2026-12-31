@@ -1,13 +1,24 @@
 import requests
 from django.contrib import admin, messages
+from django.contrib.auth.admin import UserAdmin
 
 from django_bpaml_strava.models import Activity, Challenge, ParkrunEvent, User, UserChallenge
 from django_bpaml_strava.parkrun_events import refresh_parkrun_event
 
 admin.site.register(Activity)
 admin.site.register(Challenge)
-admin.site.register(User)
 
+@admin.register(User)
+class CustomUserAdmin(UserAdmin):
+    # Fields shown when editing an existing user
+    fieldsets = UserAdmin.fieldsets + (
+        ("Athlete Profile", {"fields": ("parkrun_id", "goal_duration")}),
+    )
+
+    # Fields shown when creating a new user
+    add_fieldsets = UserAdmin.add_fieldsets + (
+        ("Athlete Profile", {"fields": ("parkrun_id", "goal_duration")}),
+    )
 
 @admin.register(UserChallenge)
 class UserChallengeAdmin(admin.ModelAdmin):
