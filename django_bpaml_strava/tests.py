@@ -2,7 +2,7 @@ import datetime
 from importlib import import_module
 from unittest import mock
 
-from allauth.socialaccount.models import SocialAccount
+from allauth.socialaccount.models import SocialAccount, SocialApp
 from bs4 import BeautifulSoup
 from django.apps import apps
 from django.core.exceptions import ValidationError
@@ -180,6 +180,37 @@ class ChallengeViewTests(TestCase):
     def test_index_excludes_athletes_not_entered(self):
         UserChallenge.objects.filter(challenge=self.challenge27).delete()
         self.assertEqual(len(self.get("index", self.challenge27).context["athletes"]), 0)
+
+    def test_index_links_to_pages_of_logged_in_athlete(self):
+        # Anonymous visitors see a Strava login link, which needs the app to be configured
+        SocialApp.objects.create(provider="strava", name="Strava", client_id="test", secret="test")
+        entered = User.objects.create(username="b", email="b@example.com", parkrun_id=123)
+        SocialAccount.objects.create(user=entered, provider="strava", uid="22")
+        UserChallenge.objects.create(athlete=entered, challenge=self.challenge27)
+        not_entered = User.objects.create(username="c", email="c@example.com")
+        SocialAccount.objects.create(user=not_entered, provider="strava", uid="33")
+        no_strava = User.objects.create(username="d", email="d@example.com", parkrun_id=456)
+        for user, uid, can_volunteer in ((entered, "22", True), (not_entered, "33", False),
+                                         (no_strava, None, False), (None, None, False)):
+            with self.subTest(user=user):
+                self.client.logout()
+                if user:
+                    self.client.force_login(user, backend="django.contrib.auth.backends.ModelBackend")
+                response = self.get("index", self.challenge27)
+                self.assertEqual(response.status_code, 200)
+                athlete = response.context["logged_in_athlete"]
+                self.assertEqual(athlete.uid if athlete else None, uid)
+                # Only the logged in athlete's own pages are linked, never those of others in the table
+                for link_uid in ("11", "22", "33"):
+                    args = [self.challenge27.id, link_uid]
+                    own = link_uid == uid
+                    for name, expected in (("view-activities", own),
+                                           ("view-unsaved-activities-available-on-strava", own),
+                                           ("volunteer", own and can_volunteer)):
+                        check = self.assertContains if expected else self.assertNotContains
+                        check(response, f'href="{reverse(name, args=args)}"')
+                if uid is None:
+                    self.assertContains(response, "[view unsaved activities available on strava]")
 
     def test_pages_load(self):
         for url in (reverse("challenges"), reverse("member-edit"), "/"):

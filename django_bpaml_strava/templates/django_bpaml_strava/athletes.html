@@ -69,23 +69,34 @@
 <p>To enter, log in to <a href="https://betty.pythonator.com/betty/">https://betty.pythonator.com/betty</a> using your strava account, and update your details to provide your parkrun id.</p>
 <h3>In brief</h3>
 <p>Do 1 volunteer and {{score_factors.maximum_runs}} parkruns from {{challenge.first_parkrun_date|date:"d M Y"}} to {{challenge.last_parkrun_date|date:"d M Y"}} inclusive with each parkrun getting faster than the previous. Remember to scan your barcode at the end of each parkrun so your name comes up in the results.</p>
-<p>Have fun. Presentation will be the Saturday following {{challenge.last_parkrun_date|date:"d M Y"}}.</p>
+<p>Have fun. Presentation will be Saturday {{challenge.presentation_date|date:"d M Y"}}.</p>
 <p>For the bare minimalist, there is nothing more to do. For others read on.</p>
 <h3>Fans of Strava</h3>
 <p>If you love seeing your runs in Strava, then remember to start your Strava as you cross the start line, and stop it as you cross the finish line. This can give you a better time than parkrun because you have a later start time. Pythonator will use the faster of your parkrun time or your strava time. Pythonator will also look at your running style and could give you extra points for negative splits and consistent running speed. (see Obsessive Gamer below).</p>
 <h3>Explorer Volunteer</h3>
 <p>If you like to volunteer at an event where no-one from the challenge is running, then you will need to claim your volunteer manually. Go to your
-    {% if athlete.is_authenticated %}
-        <a href="{% url 'view-activities' challenge.id athlete.uid %}">view activities</a>
+    {% if logged_in_athlete %}
+        <a href="{% url 'view-activities' challenge.id logged_in_athlete.uid %}">view activities</a>
         page and click on the link
-        {% if athlete.user.parkrun_id %}
-            <a href="{% url 'volunteer' challenge.id athlete.uid %}" title="from Parkrun for this athlete">claim parkrun volunteer</a>
+        {% if user.parkrun_id %}
+            <a href="{% url 'volunteer' challenge.id logged_in_athlete.uid %}" title="from Parkrun for this athlete">claim parkrun volunteer</a>
         {% else %}
             [claim parkrun volunteer]
         {% endif %}
     {% else %}
         [view activities] page and click on the link [claim parkrun volunteer]
     {% endif %}
+</p>
+<h3>Interstate Parkrunner</h3>
+<p>You can include parkruns outside of Queensland. However, some of them start later than 7am local time. Pythonator will still find your time from parkrun but will miss your Strava time if your Strava segment started after 7:10am. You will have to add it manually. Go to your
+    {% if logged_in_athlete %}
+    <a href="{% url 'view-activities' challenge.id logged_in_athlete.uid %}">view activities</a>
+    page and click on the link
+    <a href="{% url 'view-unsaved-activities-available-on-strava' challenge.id logged_in_athlete.uid %}" title="including those outside normal distance or start time requirements">view unsaved activities available on strava.</a>
+    {% else %}
+    [view activities] page and click on the link [view unsaved activities available on strava].
+    {% endif %}
+    Your Strava activity for the interstate parkrun should be in the list for you to select.
 </p>
 <h3>Obsessive Gamer</h3>
 <p>If you are obsessive about all the factors used to calculate your score then study the following:</p>

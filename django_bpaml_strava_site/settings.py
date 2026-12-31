@@ -90,7 +90,7 @@ DATABASES = {
     }
 }
 
-# django reads password for postgresql from ~/.pgpass which is text file with mode 600 and contents (excluding #)
+# django reads password for PostgreSQL from ~/.pgpass which is text file with mode 600 and contents (excluding #)
 # localhost:5432:*:bpaml_strava:your-password-here
 DATABASES = {
     "default": {

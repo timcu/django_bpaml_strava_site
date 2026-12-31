@@ -105,7 +105,12 @@ def index_page(request, challenge_id):
                 if fastest is None or a.strava_duration < fastest:
                    fastest = a.strava_duration
         sa.fastest = fastest
-    context = {'challenge': challenge, 'athletes': list_social_accounts, 'score_factors': challenge.score_factors}
+    # The logged-in user's own strava account, whether or not they have entered this challenge
+    logged_in_athlete = None
+    if request.user.is_authenticated:
+        logged_in_athlete = SocialAccount.objects.filter(user=request.user, provider='strava').first()
+    context = {'challenge': challenge, 'athletes': list_social_accounts, 'score_factors': challenge.score_factors,
+               'logged_in_athlete': logged_in_athlete}
     return render(request, 'django_bpaml_strava/athletes.html', context)
 
 
@@ -144,6 +149,9 @@ def athlete_page(request, challenge_id, strava_id):
     """Find just the one athlete with the supplied strava id"""
     challenge = get_object_or_404(Challenge, pk=challenge_id)
     a = social_account_with_sorted_activities(strava_id, challenge)
+    if a is None:
+        messages.info(request, "No athlete found for this strava id")
+        return index_page(request, challenge_id)
     context = {'challenge': challenge, 'athlete': a, 'can_change': can_change_athlete(request.user, a)}
     return render(request, 'django_bpaml_strava/athlete.html', context)
 
@@ -231,11 +239,12 @@ def fetch_activities_from_strava(strava_id, challenge: Challenge):
 def fetch_and_view_activities(request, challenge_id, strava_id):
     """Fetch activities from strava, no filtering, and display asking user which ones should be saved
 
-    Triggered by URL 'bpaml-strava/show-unsaved-activities-available-on-strava'
+    Triggered by URL 'betty/challenge/nn/view-unsaved-activities-available-on-strava/athlete/nnnnnnn'
     """
     challenge = get_object_or_404(Challenge, pk=challenge_id)
     list_strava_activities = fetch_activities_from_strava(strava_id, challenge)
     if list_strava_activities is None:
+        messages.info(request, "No Strava activities available")
         return index_page(request, challenge_id)
     social_account = social_account_with_sorted_activities(strava_id, challenge)
     # omit the ones already saved
