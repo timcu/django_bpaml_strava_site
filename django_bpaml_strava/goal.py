@@ -74,15 +74,20 @@ def calculate_goal_duration(parkruns: list[dict], category: tuple[str, int, int]
     return duration
 
 
+def challenges_needing_goal(user) -> list[UserChallenge]:
+    """Current and future challenges the athlete is entered in, except where an administrator set the goal"""
+    return list(UserChallenge.objects.filter(
+        athlete=user, cancel_time__isnull=True, goal_is_override=False,
+        challenge__in=Challenge.objects.filter(Challenge.open_filter())).select_related("challenge"))
+
+
 def update_goals(request, user) -> None:
     """
     Calculate the goals of athlete for all the current and future challenges they are entered in
 
     Goals set by an administrator are not changed. If there is a problem the existing goals are kept and the athlete is told
     """
-    user_challenges = list(UserChallenge.objects.filter(
-        athlete=user, cancel_time__isnull=True, goal_is_override=False,
-        challenge__in=Challenge.objects.filter(Challenge.open_filter())).select_related("challenge"))
+    user_challenges = challenges_needing_goal(user)
     if not user_challenges:
         return
     if user.parkrun_id is None:
@@ -96,13 +101,18 @@ def update_goals(request, user) -> None:
         messages.warning(request, "Your goal time could not be calculated because your parkrun results are not available. "
                                   "Save your member details to try again")
         return
-    category = parse_age_category(soup)
+    save_goals(request, user_challenges, parkruns, parse_age_category(soup))
+
+
+def save_goals(request, user_challenges: list[UserChallenge], parkruns: list[dict],
+               category: tuple[str, int, int] | None, whose: str = "Your") -> None:
+    """Calculate and save goals from the contents of the parkrunner page. whose: start of the messages to the user"""
     for user_challenge in user_challenges:
         title = user_challenge.challenge.title
         try:
             user_challenge.goal_duration = calculate_goal_duration(parkruns, category, user_challenge.challenge)
         except GoalError as e:
-            messages.warning(request, f"Your goal time for {title} could not be calculated because {e}")
+            messages.warning(request, f"{whose} goal time for {title} could not be calculated because {e}")
             continue
         user_challenge.save(update_fields=["goal_duration"])
-        messages.info(request, f"Your goal time for {title} is {min_sec(user_challenge.goal_duration)}")
+        messages.info(request, f"{whose} goal time for {title} is {min_sec(user_challenge.goal_duration)}")

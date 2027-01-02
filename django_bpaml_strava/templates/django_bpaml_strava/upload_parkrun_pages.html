@@ -1,0 +1,44 @@
+{% extends 'django_bpaml_strava/base.html' %}
+{% block main %}
+<h2>Upload saved Parkrun pages</h2>
+<p>Use this when Parkrun asks for human verification and results can't be fetched automatically.</p>
+<ol>
+    <li>Open a page listed below in your browser and complete the verification if asked.</li>
+    <li>Save the page as "Webpage, Complete" or "Webpage, HTML Only", not as a single file (.mhtml).</li>
+    <li>Choose the .html files here. You can choose several at once. Each one is matched to its athlete or event.</li>
+</ol>
+<form action="{% url 'upload-parkrun-pages' challenge.id %}" method="post" enctype="multipart/form-data">
+    {% csrf_token %}
+    <input type="file" name="parkrun-pages" accept=".html,.htm" multiple required>
+    <input type="submit" value="Upload">
+</form>
+<h3>Athletes</h3>
+<p>Upload these first to find out which event results are needed.</p>
+<ul>
+    {% for athlete, url in parkrunners %}
+    <li><a href="{{ url }}" target="_blank" rel="noopener">{{ athlete.first_name }} {{ athlete.last_name }} A{{ athlete.parkrun_id }}</a></li>
+    {% empty %}
+    <li>No athletes have a Parkrun ID</li>
+    {% endfor %}
+</ul>
+<h3>Event results not saved yet</h3>
+<p>Save these soon after each parkrun because Parkrun shows current, not original, numbers of runs.</p>
+<ul>
+    {% for url in event_urls %}
+    <li><a href="{{ url }}" target="_blank" rel="noopener">{{ url }}</a></li>
+    {% empty %}
+    <li>None</li>
+    {% endfor %}
+</ul>
+{% endblock %}
+{% block nav-breadcrumbs %}
+<nav aria-label="Breadcrumbs">
+  <div class="breadcrumbs">
+    <a href="{% url 'challenges' %}">Challenges</a>
+    &gt;
+    <a href="{% url 'index' challenge.id %}">{{ challenge.title }}</a>
+    &gt;
+    <a href="{% url 'upload-parkrun-pages' challenge.id %}">upload Parkrun pages</a>
+  </div>
+</nav>
+{% endblock %}

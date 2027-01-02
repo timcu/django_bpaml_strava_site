@@ -9,6 +9,7 @@ import requests
 import zoneinfo
 from allauth.socialaccount.models import SocialAccount
 from django.shortcuts import get_object_or_404, render, redirect
+from django.db import transaction
 from django.db.models import Prefetch, Count, F, Q
 from django.db.models.functions import Lower
 from django.contrib import messages
@@ -23,10 +24,15 @@ import plotly.graph_objects as go
 from requests import HTTPError
 
 from django_bpaml_strava import score_factors
-from django_bpaml_strava.goal import update_goals
-from django_bpaml_strava.models import Activity, Challenge, UserChallenge
-from django_bpaml_strava.parkrun_events import get_parkrun_event, influencer_points_by_date, save_volunteer
-from django_bpaml_strava.parkrun_fetcher import fetch_all_parkruns_for_parkrunner, parkrun_event_url
+from django_bpaml_strava.goal import challenges_needing_goal, save_goals, update_goals
+from django_bpaml_strava.models import Activity, Challenge, ParkrunEvent, UserChallenge
+from django_bpaml_strava.parkrun_events import (get_parkrun_event, influencer_points_by_date,
+                                                save_uploaded_parkrun_event, save_volunteer)
+from django_bpaml_strava.parkrun_fetcher import (ParkrunVerificationRequired, fetch_all_parkruns_for_parkrunner,
+                                                 parkrun_event_url, parkrunner_url, parse_age_category, parse_parkruns,
+                                                 saturday_parkruns_by_date)
+from django_bpaml_strava.parkrun_upload import (UploadError, is_event_page, parkrunner_id_of_page, parse_event_page,
+                                                read_page)
 from django_bpaml_strava.scoring import min_sec, pace_std_dev, score_for_athlete
 from django_bpaml_strava.strava_token import fetch_strava_token
 
@@ -464,6 +470,9 @@ def fetch_and_save_parkruns_all(request, challenge_id):
                 dct_parkruns_by_date = fetch_all_parkruns_for_parkrunner(request, sa, challenge)
                 for dct_parkrun in dct_parkruns_by_date.values():
                     create_activity_from_parkrun(sa, dct_parkrun)
+            except ParkrunVerificationRequired:
+                messages.warning(request, "Stopped fetching parkruns. Upload saved parkrun pages instead")
+                return redirect('index', challenge_id=challenge_id)
             except (TypeError, requests.exceptions.Timeout, HTTPError, requests.exceptions.ConnectionError,
                     requests.exceptions.RequestException):
                 pass
@@ -471,6 +480,73 @@ def fetch_and_save_parkruns_all(request, challenge_id):
     else:
         messages.info(request, "Superuser access required to fetch all users' parkruns")
     return redirect('index', challenge_id=challenge_id)
+
+
+def import_parkrunner_page(request, challenge: Challenge, soup) -> str:
+    """Save the parkruns and goals of the athlete whose page this is. Return description of what was saved"""
+    parkrun_id = parkrunner_id_of_page(soup)
+    strava_ids = [sa.uid for sa in list_active_strava_accounts(challenge) if sa.user.parkrun_id == parkrun_id]
+    if not strava_ids:
+        raise UploadError(f"no athlete in {challenge.title} has Parkrun ID A{parkrun_id}")
+    try:
+        parkruns = parse_parkruns(request, soup)
+    except (AttributeError, IndexError, ValueError) as e:
+        raise UploadError('the results can\'t be read. Save the page which shows "All Results"') from e
+    dct_parkruns_by_date = saturday_parkruns_by_date(parkruns, challenge)
+    names = []
+    for strava_id in strava_ids:
+        social_account = social_account_with_sorted_activities(strava_id)
+        for dct_parkrun in dct_parkruns_by_date.values():
+            create_activity_from_parkrun(social_account, dct_parkrun)
+        name = f"{social_account.user.first_name} {social_account.user.last_name}"
+        save_goals(request, challenges_needing_goal(social_account.user), parkruns, parse_age_category(soup), f"{name}'s")
+        names.append(name)
+    return f"{len(dct_parkruns_by_date)} parkruns in {challenge.title} for {', '.join(names)}"
+
+
+def import_event_page(challenge: Challenge, soup) -> str:
+    """Cache event results and save which athletes volunteered. Return description of what was saved"""
+    event = save_uploaded_parkrun_event(*parse_event_page(soup))
+    num_volunteers = sum(save_volunteer(sa.user, event) for sa in list_active_strava_accounts(challenge))
+    return (f"{event.location} #{event.event_number} on {event.date:%d %b %Y} with {len(event.results)} finishers "
+            f"and {num_volunteers} volunteers in this challenge")
+
+
+@login_required
+def upload_parkrun_pages(request, challenge_id):
+    """
+    Import parkrunner and event results pages saved from a browser - requires admin access
+
+    parkrun-pages: one or more html files. Each is recognised by its contents
+    """
+    challenge = get_object_or_404(Challenge, pk=challenge_id)
+    if not request.user.is_superuser:
+        raise PermissionDenied("Superuser access required to upload parkrun pages")
+    if request.method == "POST":
+        files = request.FILES.getlist("parkrun-pages")
+        if not files:
+            messages.warning(request, "Choose at least one file")
+        for file in files:
+            try:
+                with transaction.atomic():
+                    soup = read_page(file)
+                    saved = (import_event_page(challenge, soup) if is_event_page(soup)
+                             else import_parkrunner_page(request, challenge, soup))
+            except UploadError as e:
+                logger.warning(f"Unable to import {file.name}: {e}", exc_info=True)
+                messages.error(request, f"{file.name} was not imported because {e}")
+            else:
+                messages.info(request, f"{file.name}: saved {saved}")
+        return redirect('upload-parkrun-pages', challenge_id=challenge_id)
+    users = [sa.user for sa in list_active_strava_accounts(challenge)]
+    event_urls = {a.parkrun_url for user in users for a in user.activity_set.all() if a.parkrun_url}
+    event_urls -= set(ParkrunEvent.objects.filter(url__in=event_urls).values_list("url", flat=True))
+    context = {
+        "challenge": challenge,
+        "parkrunners": [(user, parkrunner_url(user.parkrun_id)) for user in users if user.parkrun_id is not None],
+        "event_urls": sorted(event_urls),
+    }
+    return render(request, "django_bpaml_strava/upload_parkrun_pages.html", context=context)
 
 
 @login_required

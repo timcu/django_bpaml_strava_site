@@ -39,11 +39,17 @@ def get_parkrun_event(request, url: str) -> ParkrunEvent:
 def refresh_parkrun_event(request, event: ParkrunEvent) -> None:
     """
     Fetch results again because parkrun has corrected them
+    """
+    logger.info(f"Parkrun event from internet to replace cache {event.url}")
+    replace_parkrun_event(event, parse_parkrun_event(fetch_parkrun_event_page(request, event.url)))
+
+
+def replace_parkrun_event(event: ParkrunEvent, dct_event: dict) -> None:
+    """
+    Replace cached results with newer ones from parse_parkrun_event
 
     Finishers may have done more parkruns since the event was first fetched, so keep the lowest total for each of them
     """
-    logger.info(f"Parkrun event from internet to replace cache {event.url}")
-    dct_event = parse_parkrun_event(fetch_parkrun_event_page(request, event.url))
     original_runs = {r["parkrunner_id"]: r["runs"] for r in event.results if r["runs"] > 0}
     for result in dct_event["results"]:
         if result["runs"] > 0:
@@ -52,6 +58,15 @@ def refresh_parkrun_event(request, event: ParkrunEvent) -> None:
         setattr(event, k, v)
     event.fetched_time = timezone.now()
     event.save()
+
+
+def save_uploaded_parkrun_event(url: str, dct_event: dict) -> ParkrunEvent:
+    """Cache results from a saved page, or replace them if they are already in the cache"""
+    event, created = ParkrunEvent.objects.get_or_create(url=url, defaults=dct_event)
+    if not created:
+        replace_parkrun_event(event, dct_event)
+    logger.info(f"Parkrun event from uploaded page {'saved in' if created else 'replaced in'} cache {url}")
+    return event
 
 
 def save_volunteer(user: User, event: ParkrunEvent) -> bool:

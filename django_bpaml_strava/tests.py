@@ -6,6 +6,7 @@ from allauth.socialaccount.models import SocialAccount, SocialApp
 from bs4 import BeautifulSoup
 from django.apps import apps
 from django.core.exceptions import ValidationError
+from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import IntegrityError, transaction
 from django.test import SimpleTestCase, TestCase
 from django.urls import reverse
@@ -798,3 +799,83 @@ class ParkrunEventTests(TestCase):
             <td>60.00%</td><td></td></tr></tbody></table>""".encode())
         self.client.get(reverse("save-parkruns", args=[self.challenge.id, 11]))
         self.assertEqual(Activity.objects.get().parkrun_url, self.url)
+
+    def test_human_verification_stops_fetching(self, get):
+        get.return_value = mock.Mock(status_code=405, headers={"x-amzn-waf-action": "captcha"})
+        for name, *args in (["save-parkruns", 11], ["save-parkruns-all"], ["save-parkrun-events"]):
+            with self.subTest(name), self.assertLogs("django_bpaml_strava.parkrun_fetcher", "WARNING"):
+                get.reset_mock()
+                response = self.client.get(reverse(name, args=[self.challenge.id, *args]), follow=True)
+                self.assertContains(response, "Parkrun is asking for human verification")
+                self.assertContains(response, '<a href="https://www.parkrun.com.au/')
+                self.assertNotContains(response, "parkruns fetched and saved")
+                self.assertEqual(get.call_count, 1)
+
+    def upload(self, *pages):
+        files = [SimpleUploadedFile(f"{i}.html", page.encode()) for i, page in enumerate(pages)]
+        response = self.client.post(reverse("upload-parkrun-pages", args=[self.challenge.id]), {"parkrun-pages": files}, follow=True)
+        return [str(m) for m in response.context["messages"]]
+
+    @staticmethod
+    def saved_event_page(results, date, saved_from="", finishers=None):
+        """Links are complete in saved pages"""
+        html = event_page(results, volunteers=[9], date=date).content.decode()
+        html = html.replace('href="/', 'href="https://www.parkrun.com.au/')
+        card = f'<div class="statistics-card"><div class="value">{finishers}</div><div class="label">finishers</div></div>'
+        return f"<!DOCTYPE html>\n{saved_from}<html><body>{html}{card if finishers else ''}</body></html>"
+
+    def test_upload_event_before_and_after_javascript(self, get):
+        saved_from = "<!-- saved from url=(0054)https://www.parkrun.com.au/newfarm/results/2027-01-02/ -->\n"
+        for date, comment in (("2027-01-02", ""), ("02/01/27", ""), ("01/02/27", saved_from)):
+            with self.subTest(date), transaction.atomic():
+                self.upload(self.saved_event_page([(7, 200), (50, 11), (8, 90), (51, 1)], date, comment, 4))
+                event = ParkrunEvent.objects.get()
+                self.assertEqual((event.url, event.date), (self.url, datetime.date(2027, 1, 2)))
+                self.assertEqual(Activity.objects.get(volunteer_event=300).athlete, self.vic)
+                self.assertEqual(self.scores(), {"ann": 38, "bob": 40, "vic": None})
+                transaction.set_rollback(True)
+        get.assert_not_called()
+
+    def test_upload_event_again_keeps_original_runs(self, _get):
+        self.upload(self.saved_event_page([(7, 200), (51, 1)], "2027-01-02"))
+        self.upload(self.saved_event_page([(7, 201), (51, 6)], "02/01/27"))
+        self.assertEqual([r["runs"] for r in ParkrunEvent.objects.get().results], [200, 1])
+
+    def test_upload_filtered_event_is_rejected(self, _get):
+        with self.assertLogs("django_bpaml_strava.views", "WARNING"):
+            self.assertIn("1 of 195 finishers", self.upload(self.saved_event_page([(7, 200)], "02/01/27", finishers=195))[0])
+        self.assertFalse(ParkrunEvent.objects.exists())
+
+    def parkrunner_page(self, parkrun_id, date="02/01/2027"):
+        return f"""<h2>Name <span>(A{parkrun_id})</span></h2><table><caption>All  Results</caption><tbody><tr>
+            <td>New Farm</td><td><a href="{self.url}">{date}</a></td><td>300</td><td>1</td><td>24:00</td>
+            <td>60.00%</td><td></td></tr></tbody></table>"""
+
+    def test_upload_parkrunner_is_matched_to_athlete(self, get):
+        for date in ("02/01/2027", "02/01/27"):
+            with self.subTest(date), transaction.atomic():
+                self.upload(self.parkrunner_page(8, date), self.parkrunner_page(9, date), self.parkrunner_page(9, date))
+                self.assertEqual({a.athlete.username: a.parkrun_duration for a in Activity.objects.all()},
+                                 {"ann": minutes(25), "bob": minutes(24), "vic": minutes(24)})
+                transaction.set_rollback(True)
+        get.assert_not_called()
+
+    def test_upload_problems(self, _get):
+        for page, expected in ((self.parkrunner_page(999), "no athlete in"), ("<p>Human Verification</p>", "which parkrunner"),
+                               ("<h2>Ann (A7)</h2>", "can't be read")):
+            with self.subTest(expected), self.assertLogs("django_bpaml_strava.views", "WARNING"):
+                self.assertIn(expected, self.upload(page)[-1])
+
+    def test_upload_lists_pages_to_save(self, _get):
+        url = reverse("upload-parkrun-pages", args=[self.challenge.id])
+        response = self.client.get(url)
+        self.assertContains(response, "https://www.parkrun.com.au/parkrunner/8/all/")
+        self.assertContains(response, self.url)
+        self.upload(self.saved_event_page([(7, 200)], "02/01/27"))
+        self.assertNotContains(self.client.get(url), self.url)
+
+    def test_only_superuser_can_upload(self, _get):
+        self.client.force_login(self.bob, backend=BACKEND)
+        url = reverse("upload-parkrun-pages", args=[self.challenge.id])
+        for method in (self.client.get, self.client.post):
+            self.assertEqual(method(url).status_code, 403)

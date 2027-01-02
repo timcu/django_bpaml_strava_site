@@ -53,6 +53,9 @@
     <a href="{% url 'save-parkrun-events' challenge.id %}" title="from Parkrun. Fetch all Parkrun results first. Do this soon after each parkrun because Parkrun shows current, not original, numbers of runs">fetch event results to find volunteers and influencers</a>
 </p>
 <p>
+    <a href="{% url 'upload-parkrun-pages' challenge.id %}" title="when Parkrun asks for human verification and results can't be fetched">upload saved Parkrun pages</a>
+</p>
+<p>
     <a href="{% url 'calculate-deviations-all' challenge.id %}" title="from Strava">fetch all Strava split data to calculate deviations</a>
 </p>
 <p>
